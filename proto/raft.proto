@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package raft;
+
+// ---------------------------------------------------------------------------
+// Replicated log
+// ---------------------------------------------------------------------------
+
+enum EntryType {
+  ENTRY_COMMAND = 0;  // an opaque state-machine command (see Command below)
+  ENTRY_NOOP = 1;     // appended by every new leader to commit entries from older terms
+}
+
+message LogEntry {
+  uint64 term = 1;
+  uint64 index = 2;
+  EntryType type = 3;
+  bytes data = 4;
+}
+
+// The key-value state machine's command format. The Raft layer never looks
+// inside LogEntry.data -- only the KV state machine parses this.
+message Command {
+  enum Op {
+    PUT = 0;
+    DELETE = 1;
+  }
+  Op op = 1;
+  string key = 2;
+  string value = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Peer-to-peer RPCs (Raft paper, figure 2; pre-vote from the Raft thesis 9.6)
+// ---------------------------------------------------------------------------
+
+message RequestVoteRequest {
+  uint64 term = 1;
+  int32 candidate_id = 2;
+  uint64 last_log_index = 3;
+  uint64 last_log_term = 4;
+  // A pre-vote asks "would you vote for me if I started an election?"
+  // without anyone bumping their term, so a node that was partitioned away
+  // can't disrupt a healthy cluster when it rejoins.
+  bool pre_vote = 5;
+}
+
+message RequestVoteResponse {
+  uint64 term = 1;
+  bool vote_granted = 2;
+}
+
+message AppendEntriesRequest {
+  uint64 term = 1;
+  int32 leader_id = 2;
+  uint64 prev_log_index = 3;
+  uint64 prev_log_term = 4;
+  repeated LogEntry entries = 5;
+  uint64 leader_commit = 6;
+}
+
+message AppendEntriesResponse {
+  uint64 term = 1;
+  bool success = 2;
+  // On success: the last index known to match the leader's log.
+  uint64 match_index = 3;
+  // On failure: hints that let the leader skip back a whole term at a time
+  // instead of decrementing nextIndex one entry per round trip.
+  uint64 conflict_index = 4;
+  uint64 conflict_term = 5;
+}
+
+message InstallSnapshotRequest {
+  uint64 term = 1;
+  int32 leader_id = 2;
+  uint64 last_included_index = 3;
+  uint64 last_included_term = 4;
+  bytes data = 5;  // the whole snapshot in one message (KV snapshots here are small)
+}
+
+message InstallSnapshotResponse {
+  uint64 term = 1;
+}
+
+service Raft {
+  rpc RequestVote(RequestVoteRequest) returns (RequestVoteResponse);
+  rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
+  rpc InstallSnapshot(InstallSnapshotRequest) returns (InstallSnapshotResponse);
+}

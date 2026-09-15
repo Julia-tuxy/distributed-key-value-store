@@ -89,3 +89,47 @@ target_link_libraries(consistent_hash_demo PRIVATE kv_hash)
 # --- Benchmark suite: throughput/latency vs. concurrency ---
 add_executable(kv_benchmark src/kv_benchmark.cpp)
 target_link_libraries(kv_benchmark PRIVATE kv_proto)
+
+# =====================================================================
+# Raft-replicated store
+# =====================================================================
+
+# --- raft.proto: message types (protobuf only) + Raft peer service (gRPC) ---
+set(RAFT_PROTO_FILE ${CMAKE_SOURCE_DIR}/proto/raft.proto)
+set(RAFT_PROTO_SRCS ${PROTO_GEN_DIR}/raft.pb.cc)
+set(RAFT_PROTO_HDRS ${PROTO_GEN_DIR}/raft.pb.h)
+set(RAFT_GRPC_SRCS ${PROTO_GEN_DIR}/raft.grpc.pb.cc)
+set(RAFT_GRPC_HDRS ${PROTO_GEN_DIR}/raft.grpc.pb.h)
+
+add_custom_command(
+  OUTPUT ${RAFT_PROTO_SRCS} ${RAFT_PROTO_HDRS} ${RAFT_GRPC_SRCS} ${RAFT_GRPC_HDRS}
+  COMMAND ${PROTOC_EXECUTABLE}
+  ARGS --cpp_out=${PROTO_GEN_DIR}
+       --grpc_out=${PROTO_GEN_DIR}
+       --plugin=protoc-gen-grpc=${GRPC_CPP_PLUGIN_EXECUTABLE}
+       -I ${CMAKE_SOURCE_DIR}/proto
+       ${RAFT_PROTO_FILE}
+  DEPENDS ${RAFT_PROTO_FILE}
+  COMMENT "Generating gRPC code from raft.proto")
+
+# Message classes only -- the Raft core links this, not gRPC, so it can be
+# unit-tested against an in-memory network.
+add_library(raft_messages ${RAFT_PROTO_SRCS} ${RAFT_PROTO_HDRS})
+target_include_directories(raft_messages PUBLIC ${PROTO_GEN_DIR})
+target_link_libraries(raft_messages PUBLIC PkgConfig::PROTOBUF)
+
+add_library(raft_grpc ${RAFT_GRPC_SRCS} ${RAFT_GRPC_HDRS})
+target_link_libraries(raft_grpc PUBLIC raft_messages PkgConfig::GRPCPP)
+
+# --- Raft core: storage, consensus, state machine (transport-agnostic) ---
+add_library(raft_core
+  src/raft/storage.cpp)
+target_include_directories(raft_core PUBLIC include)
+target_link_libraries(raft_core PUBLIC raft_messages Threads::Threads)
+
+# --- Tests ---
+enable_testing()
+
+add_executable(storage_test tests/storage_test.cpp)
+target_link_libraries(storage_test PRIVATE raft_core)
+add_test(NAME storage_test COMMAND storage_test)
