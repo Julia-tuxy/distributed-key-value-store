@@ -123,7 +123,8 @@ target_link_libraries(raft_grpc PUBLIC raft_messages PkgConfig::GRPCPP)
 
 # --- Raft core: storage, consensus, state machine (transport-agnostic) ---
 add_library(raft_core
-  src/raft/storage.cpp)
+  src/raft/storage.cpp
+  src/raft/raft_node.cpp)
 target_include_directories(raft_core PUBLIC include)
 target_link_libraries(raft_core PUBLIC raft_messages Threads::Threads)
 
@@ -133,3 +134,7 @@ enable_testing()
 add_executable(storage_test tests/storage_test.cpp)
 target_link_libraries(storage_test PRIVATE raft_core)
 add_test(NAME storage_test COMMAND storage_test)
+
+add_executable(election_test tests/election_test.cpp)
+target_link_libraries(election_test PRIVATE raft_core)
+add_test(NAME election_test COMMAND election_test)
