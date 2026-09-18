@@ -4,6 +4,8 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace kv {
 
@@ -30,6 +32,12 @@ class KVStore {
 
   // Number of keys currently stored.
   size_t Size() const;
+
+  // Copies out every key/value pair (used to build Raft snapshots).
+  std::vector<std::pair<std::string, std::string>> Dump() const;
+
+  // Atomically replaces the entire contents (used to restore a snapshot).
+  void Replace(std::unordered_map<std::string, std::string> data);
 
  private:
   mutable std::shared_mutex mutex_;

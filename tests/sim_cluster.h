@@ -221,23 +221,46 @@ class SimCluster {
     c.id = i;
     c.members = ids_;
     c.data_dir = dirs_[i];
-    sms_[i] = std::make_unique<RecordingStateMachine>();
-    nodes_[i] = std::make_shared<raft::RaftNode>(c, net_.TransportFor(i), sms_[i].get());
-    net_.Register(i, nodes_[i]);
-    nodes_[i]->Start();
+    auto sm = std::make_unique<RecordingStateMachine>();
+    auto node = std::make_shared<raft::RaftNode>(c, net_.TransportFor(i), sm.get());
+    {
+      std::lock_guard<std::mutex> lock(nodes_mu_);
+      sms_[i] = std::move(sm);
+      nodes_[i] = node;
+    }
+    net_.Register(i, node);
+    node->Start();
   }
 
   // Kill the node; its data directory survives for a later Start(i).
   void Crash(int i) {
-    if (!nodes_[i]) return;
+    std::shared_ptr<raft::RaftNode> node;
+    {
+      std::lock_guard<std::mutex> lock(nodes_mu_);
+      node = std::move(nodes_[i]);
+      nodes_[i].reset();
+    }
+    if (!node) return;
     net_.Unregister(i);
-    nodes_[i]->Stop();
-    nodes_[i].reset();
+    node->Stop();
+    // The state machine outlives the node object only while someone still
+    // holds the node; keep the old one until the next Start(i) replaces it.
   }
 
-  bool Alive(int i) const { return nodes_[i] != nullptr; }
-  raft::RaftNode* Node(int i) { return nodes_[i].get(); }
-  RecordingStateMachine* Sm(int i) { return sms_[i].get(); }
+  bool Alive(int i) {
+    std::lock_guard<std::mutex> lock(nodes_mu_);
+    return nodes_[i] != nullptr;
+  }
+  // Safe to call concurrently with Crash/Start; may return null.
+  std::shared_ptr<raft::RaftNode> NodePtr(int i) {
+    std::lock_guard<std::mutex> lock(nodes_mu_);
+    return nodes_[i];
+  }
+  raft::RaftNode* Node(int i) { return NodePtr(i).get(); }
+  RecordingStateMachine* Sm(int i) {
+    std::lock_guard<std::mutex> lock(nodes_mu_);
+    return sms_[i].get();
+  }
   SimNetwork& Net() { return net_; }
   const std::vector<int>& Ids() const { return ids_; }
   int Size() const { return static_cast<int>(ids_.size()); }
@@ -250,8 +273,9 @@ class SimCluster {
     while (std::chrono::steady_clock::now() < deadline) {
       std::map<uint64_t, std::vector<int>> leaders_by_term;
       for (int i : ids_) {
-        if (!nodes_[i]) continue;
-        auto s = nodes_[i]->Status();
+        auto node = NodePtr(i);
+        if (!node) continue;
+        auto s = node->Status();
         if (s.role == raft::Role::kLeader) leaders_by_term[s.term].push_back(i);
       }
       for (const auto& [term, ls] : leaders_by_term) {
@@ -272,8 +296,9 @@ class SimCluster {
     auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
       int leader = WaitForLeader(500ms);
-      if (leader < 0 || !nodes_[leader]) continue;
-      auto r = nodes_[leader]->Propose(cmd, 500ms);
+      auto node = leader < 0 ? nullptr : NodePtr(leader);
+      if (!node) continue;
+      auto r = node->Propose(cmd, 500ms);
       if (r.code == raft::RaftNode::Code::kOk) return true;
       std::this_thread::sleep_for(10ms);
     }
@@ -286,7 +311,7 @@ class SimCluster {
     while (std::chrono::steady_clock::now() < deadline) {
       bool all = true;
       for (int i : ids_) {
-        if (nodes_[i] && sms_[i]->Applied().size() < count) all = false;
+        if (Alive(i) && Sm(i)->Applied().size() < count) all = false;
       }
       if (all) return true;
       std::this_thread::sleep_for(10ms);
@@ -300,6 +325,7 @@ class SimCluster {
   std::vector<int> ids_;
   std::vector<std::string> dirs_;
   std::vector<std::unique_ptr<RecordingStateMachine>> sms_;
+  std::mutex nodes_mu_;
   std::vector<std::shared_ptr<raft::RaftNode>> nodes_;
 };
 

@@ -87,3 +87,16 @@ service Raft {
   rpc AppendEntries(AppendEntriesRequest) returns (AppendEntriesResponse);
   rpc InstallSnapshot(InstallSnapshotRequest) returns (InstallSnapshotResponse);
 }
+
+// ---------------------------------------------------------------------------
+// KV state machine snapshot format
+// ---------------------------------------------------------------------------
+
+message KvPair {
+  string key = 1;
+  string value = 2;
+}
+
+message KvSnapshot {
+  repeated KvPair pairs = 1;
+}

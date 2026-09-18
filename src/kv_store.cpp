@@ -34,4 +34,16 @@ namespace kv
     return data_.size();
   }
 
+  std::vector<std::pair<std::string, std::string>> KVStore::Dump() const
+  {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return {data_.begin(), data_.end()};
+  }
+
+  void KVStore::Replace(std::unordered_map<std::string, std::string> data)
+  {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    data_ = std::move(data);
+  }
+
 }
