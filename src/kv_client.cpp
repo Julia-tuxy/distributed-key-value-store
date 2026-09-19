@@ -1,96 +1,40 @@
 #include <iostream>
-#include <memory>
 #include <sstream>
 #include <string>
 
-#include <grpcpp/grpcpp.h>
+#include "kv_client_lib.h"
 
-#include "kv.grpc.pb.h"
-
-// Interactive command-line client for kv_server. Unlike the old in-process
-// REPL, every command here is a real network call: it serializes a request
-// message, sends it over a TCP connection to the server, and deserializes
-// the response. The data now lives in the *server* process's memory, so
-// multiple kv_client instances (or terminals) talking to the same server
-// all see the same data.
+// Interactive command-line client. Give it one endpoint (a kv_server or the
+// old kv_coordinator) or every node of a Raft cluster, comma-separated; for
+// a Raft cluster it finds the leader itself and follows it across
+// failovers.
 //
 // Commands:
 //   PUT <key> <value>
 //   GET <key>
 //   DELETE <key>
+//   LEADER
 //   QUIT
-class KeyValueStoreClient {
- public:
-  explicit KeyValueStoreClient(const std::shared_ptr<grpc::Channel>& channel)
-      : stub_(kv::KeyValueStore::NewStub(channel)) {}
-
-  void Put(const std::string& key, const std::string& value) {
-    kv::PutRequest request;
-    request.set_key(key);
-    request.set_value(value);
-    kv::PutResponse response;
-    grpc::ClientContext context;
-
-    grpc::Status status = stub_->Put(&context, request, &response);
-    if (!status.ok()) {
-      std::cout << "RPC failed: " << status.error_message() << "\n";
-      return;
-    }
-    std::cout << "OK\n";
-  }
-
-  void Get(const std::string& key) {
-    kv::GetRequest request;
-    request.set_key(key);
-    kv::GetResponse response;
-    grpc::ClientContext context;
-
-    grpc::Status status = stub_->Get(&context, request, &response);
-    if (!status.ok()) {
-      std::cout << "RPC failed: " << status.error_message() << "\n";
-      return;
-    }
-    std::cout << (response.found() ? response.value() : "(not found)") << "\n";
-  }
-
-  void Delete(const std::string& key) {
-    kv::DeleteRequest request;
-    request.set_key(key);
-    kv::DeleteResponse response;
-    grpc::ClientContext context;
-
-    grpc::Status status = stub_->Delete(&context, request, &response);
-    if (!status.ok()) {
-      std::cout << "RPC failed: " << status.error_message() << "\n";
-      return;
-    }
-    std::cout << (response.existed() ? "OK\n" : "(not found)\n");
-  }
-
- private:
-  std::unique_ptr<kv::KeyValueStore::Stub> stub_;
-};
-
 int main(int argc, char** argv) {
-  std::string target = "localhost:50051";
-  if (argc > 1) {
-    target = argv[1];
-  }
+  std::string targets = argc > 1 ? argv[1] : "localhost:7001,localhost:7002,localhost:7003";
+  kv::KvClient client(kv::KvClient::ParseEndpoints(targets));
 
-  KeyValueStoreClient client(
-      grpc::CreateChannel(target, grpc::InsecureChannelCredentials()));
+  std::cout << "kv_client -> " << targets
+            << "\ncommands: PUT <key> <value> | GET <key> | DELETE <key> | LEADER | QUIT\n";
 
-  std::cout << "kv_client connected to " << target
-            << " - commands: PUT <key> <value> | GET <key> | DELETE <key> | QUIT\n";
+  auto report = [](const grpc::Status& s) {
+    std::cout << "error: " << s.error_message() << " (code " << s.error_code() << ")\n";
+  };
 
   std::string line;
   while (true) {
-    std::cout << "> ";
+    std::cout << "> " << std::flush;
     if (!std::getline(std::cin, line)) break;
 
     std::istringstream iss(line);
     std::string cmd;
     iss >> cmd;
+    for (auto& c : cmd) c = static_cast<char>(std::toupper(c));
 
     if (cmd.empty()) {
       continue;
@@ -103,21 +47,28 @@ int main(int argc, char** argv) {
         std::cout << "usage: PUT <key> <value>\n";
         continue;
       }
-      client.Put(key, value);
+      auto s = client.Put(key, value);
+      if (s.ok()) std::cout << "OK\n"; else report(s);
     } else if (cmd == "GET") {
-      std::string key;
+      std::string key, value;
       iss >> key;
-      client.Get(key);
+      bool found = false;
+      auto s = client.Get(key, &value, &found);
+      if (s.ok()) std::cout << (found ? value : "(not found)") << "\n"; else report(s);
     } else if (cmd == "DELETE") {
       std::string key;
       iss >> key;
-      client.Delete(key);
+      bool existed = false;
+      auto s = client.Delete(key, &existed);
+      if (s.ok()) std::cout << (existed ? "OK\n" : "(not found)\n"); else report(s);
+    } else if (cmd == "LEADER") {
+      auto l = client.leader();
+      std::cout << (l.empty() ? "(unknown)" : l) << "\n";
     } else if (cmd == "QUIT" || cmd == "EXIT") {
       break;
     } else {
       std::cout << "unknown command: " << cmd << "\n";
     }
   }
-
   return 0;
 }

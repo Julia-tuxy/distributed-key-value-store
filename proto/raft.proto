@@ -100,3 +100,25 @@ message KvPair {
 message KvSnapshot {
   repeated KvPair pairs = 1;
 }
+
+// ---------------------------------------------------------------------------
+// Operator / test-harness API
+// ---------------------------------------------------------------------------
+
+message StatusRequest {}
+
+message StatusResponse {
+  int32 id = 1;
+  string role = 2;
+  uint64 term = 3;
+  int32 leader_id = 4;
+  string leader_address = 5;
+  uint64 commit_index = 6;
+  uint64 last_applied = 7;
+  uint64 last_index = 8;
+  uint64 snapshot_index = 9;
+}
+
+service RaftAdmin {
+  rpc Status(StatusRequest) returns (StatusResponse);
+}

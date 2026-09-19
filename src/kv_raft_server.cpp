@@ -1,0 +1,341 @@
+// kv_raft_server: one member of a Raft-replicated key-value cluster.
+//
+// A single gRPC port serves three services:
+//   kv.KeyValueStore  -- client API (same service the old coordinator spoke,
+//                        so kv_client / kv_benchmark work unchanged)
+//   raft.Raft         -- peer-to-peer consensus RPCs
+//   raft.RaftAdmin    -- status for operators and the chaos harness
+//
+// Cluster membership comes from either an explicit list
+//   --id=0 --peers=0=localhost:7001,1=localhost:7002,2=localhost:7003
+// or, under a Kubernetes StatefulSet, from the pod's ordinal + DNS template
+//   --id-from-hostname --replicas=3 --peer-template=kv-{id}.kv-headless:7000
+
+#include <signal.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <sstream>
+#include <string>
+
+#include <grpcpp/grpcpp.h>
+
+#include "kv.grpc.pb.h"
+#include "raft.grpc.pb.h"
+#include "raft/grpc_transport.h"
+#include "raft/kv_state_machine.h"
+#include "raft/raft_node.h"
+
+namespace {
+
+using Code = raft::RaftNode::Code;
+using std::chrono::milliseconds;
+
+constexpr auto kMaxClientWait = milliseconds(5000);
+
+// --- flag parsing ----------------------------------------------------------
+
+std::map<std::string, std::string> ParseFlags(int argc, char** argv) {
+  std::map<std::string, std::string> flags;
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg.rfind("--", 0) != 0) {
+      std::cerr << "unexpected argument: " << arg << "\n";
+      std::exit(2);
+    }
+    arg = arg.substr(2);
+    auto eq = arg.find('=');
+    if (eq == std::string::npos) {
+      flags[arg] = "true";
+    } else {
+      flags[arg.substr(0, eq)] = arg.substr(eq + 1);
+    }
+  }
+  return flags;
+}
+
+std::string Flag(const std::map<std::string, std::string>& f, const std::string& name,
+                 const std::string& def = "") {
+  auto it = f.find(name);
+  return it == f.end() ? def : it->second;
+}
+
+int IntFlag(const std::map<std::string, std::string>& f, const std::string& name, int def) {
+  auto v = Flag(f, name);
+  return v.empty() ? def : std::stoi(v);
+}
+
+bool BoolFlag(const std::map<std::string, std::string>& f, const std::string& name) {
+  auto v = Flag(f, name);
+  return v == "true" || v == "1";
+}
+
+// "kv-2" -> 2: a StatefulSet pod's identity is its ordinal suffix.
+int OrdinalFromHostname() {
+  const char* env = std::getenv("POD_NAME");
+  std::string name;
+  if (env != nullptr) {
+    name = env;
+  } else {
+    char buf[256] = {0};
+    gethostname(buf, sizeof(buf) - 1);
+    name = buf;
+  }
+  auto dash = name.rfind('-');
+  if (dash == std::string::npos) {
+    std::cerr << "cannot derive ordinal from hostname '" << name << "'\n";
+    std::exit(2);
+  }
+  return std::stoi(name.substr(dash + 1));
+}
+
+std::map<int, std::string> ParsePeers(const std::string& spec) {
+  std::map<int, std::string> peers;
+  std::stringstream ss(spec);
+  std::string item;
+  while (std::getline(ss, item, ',')) {
+    auto eq = item.find('=');
+    if (eq == std::string::npos) {
+      std::cerr << "bad --peers entry '" << item << "' (want id=host:port)\n";
+      std::exit(2);
+    }
+    peers[std::stoi(item.substr(0, eq))] = item.substr(eq + 1);
+  }
+  return peers;
+}
+
+std::map<int, std::string> PeersFromTemplate(const std::string& tmpl, int replicas) {
+  std::map<int, std::string> peers;
+  for (int i = 0; i < replicas; ++i) {
+    std::string addr = tmpl;
+    auto pos = addr.find("{id}");
+    if (pos != std::string::npos) addr.replace(pos, 4, std::to_string(i));
+    peers[i] = addr;
+  }
+  return peers;
+}
+
+std::string PortOf(const std::string& address) { return address.substr(address.rfind(':') + 1); }
+
+// --- services --------------------------------------------------------------
+
+class RaftServiceImpl final : public raft::Raft::Service {
+ public:
+  explicit RaftServiceImpl(raft::RaftNode* node) : node_(node) {}
+
+  grpc::Status RequestVote(grpc::ServerContext*, const raft::RequestVoteRequest* req,
+                           raft::RequestVoteResponse* resp) override {
+    node_->HandleRequestVote(*req, resp);
+    return grpc::Status::OK;
+  }
+  grpc::Status AppendEntries(grpc::ServerContext*, const raft::AppendEntriesRequest* req,
+                             raft::AppendEntriesResponse* resp) override {
+    node_->HandleAppendEntries(*req, resp);
+    return grpc::Status::OK;
+  }
+  grpc::Status InstallSnapshot(grpc::ServerContext*, const raft::InstallSnapshotRequest* req,
+                               raft::InstallSnapshotResponse* resp) override {
+    node_->HandleInstallSnapshot(*req, resp);
+    return grpc::Status::OK;
+  }
+
+ private:
+  raft::RaftNode* node_;
+};
+
+class KvServiceImpl final : public kv::KeyValueStore::Service {
+ public:
+  KvServiceImpl(raft::RaftNode* node, raft::KvStateMachine* sm, std::map<int, std::string> peers)
+      : node_(node), sm_(sm), peers_(std::move(peers)) {}
+
+  grpc::Status Get(grpc::ServerContext* ctx, const kv::GetRequest* req,
+                   kv::GetResponse* resp) override {
+    int hint = -1;
+    Code code = node_->WaitForReadable(Budget(ctx), &hint);
+    if (code != Code::kOk) return Error(ctx, code, hint);
+    auto value = sm_->store().Get(req->key());
+    resp->set_found(value.has_value());
+    if (value) resp->set_value(*value);
+    return grpc::Status::OK;
+  }
+
+  grpc::Status Put(grpc::ServerContext* ctx, const kv::PutRequest* req,
+                   kv::PutResponse* resp) override {
+    auto r = node_->Propose(raft::KvStateMachine::EncodePut(req->key(), req->value()), Budget(ctx));
+    if (r.code != Code::kOk) return Error(ctx, r.code, r.leader_hint);
+    resp->set_success(true);
+    return grpc::Status::OK;
+  }
+
+  grpc::Status Delete(grpc::ServerContext* ctx, const kv::DeleteRequest* req,
+                      kv::DeleteResponse* resp) override {
+    auto r = node_->Propose(raft::KvStateMachine::EncodeDelete(req->key()), Budget(ctx));
+    if (r.code != Code::kOk) return Error(ctx, r.code, r.leader_hint);
+    resp->set_existed(r.result == "1");
+    return grpc::Status::OK;
+  }
+
+  grpc::Status Ping(grpc::ServerContext*, const kv::PingRequest*, kv::PingResponse* resp) override {
+    resp->set_ok(true);
+    return grpc::Status::OK;
+  }
+
+ private:
+  // How long we may block: the client's remaining deadline, capped.
+  static milliseconds Budget(grpc::ServerContext* ctx) {
+    auto remaining = std::chrono::duration_cast<milliseconds>(ctx->deadline() -
+                                                              std::chrono::system_clock::now());
+    if (remaining <= milliseconds(0) || remaining > kMaxClientWait) return kMaxClientWait;
+    return remaining;
+  }
+
+  // Non-leaders answer UNAVAILABLE and attach the leader's address as
+  // trailing metadata, so clients can go straight there.
+  grpc::Status Error(grpc::ServerContext* ctx, Code code, int leader_hint) {
+    auto it = peers_.find(leader_hint);
+    if (it != peers_.end()) {
+      ctx->AddTrailingMetadata("leader-id", std::to_string(leader_hint));
+      ctx->AddTrailingMetadata("leader-addr", it->second);
+    }
+    switch (code) {
+      case Code::kNotLeader:
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "not leader");
+      case Code::kTimeout:
+        return grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED, "timed out; outcome unknown");
+      case Code::kUnknown:
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "lost leadership; outcome unknown");
+      case Code::kShutdown:
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "shutting down");
+      case Code::kOk:
+        break;
+    }
+    return grpc::Status::OK;
+  }
+
+  raft::RaftNode* node_;
+  raft::KvStateMachine* sm_;
+  std::map<int, std::string> peers_;
+};
+
+class AdminServiceImpl final : public raft::RaftAdmin::Service {
+ public:
+  AdminServiceImpl(raft::RaftNode* node, std::map<int, std::string> peers)
+      : node_(node), peers_(std::move(peers)) {}
+
+  grpc::Status Status(grpc::ServerContext*, const raft::StatusRequest*,
+                      raft::StatusResponse* resp) override {
+    auto s = node_->Status();
+    resp->set_id(s.id);
+    resp->set_role(raft::RoleName(s.role));
+    resp->set_term(s.term);
+    resp->set_leader_id(s.leader_id);
+    auto it = peers_.find(s.leader_id);
+    if (it != peers_.end()) resp->set_leader_address(it->second);
+    resp->set_commit_index(s.commit_index);
+    resp->set_last_applied(s.last_applied);
+    resp->set_last_index(s.last_index);
+    resp->set_snapshot_index(s.first_index);
+    return grpc::Status::OK;
+  }
+
+ private:
+  raft::RaftNode* node_;
+  std::map<int, std::string> peers_;
+};
+
+void Usage(const char* prog) {
+  std::cerr
+      << "usage: " << prog << " [flags]\n"
+      << "  --id=N                    this node's id (or --id-from-hostname)\n"
+      << "  --peers=0=h:p,1=h:p,...   every member including this one\n"
+      << "  --peer-template=T --replicas=N   members from a DNS template, {id} = ordinal\n"
+      << "  --listen=ADDR             default 0.0.0.0:<this node's port>\n"
+      << "  --data-dir=DIR            default ./data/node-<id>\n"
+      << "  --heartbeat-ms=50 --election-min-ms=300 --election-max-ms=600\n"
+      << "  --rpc-timeout-ms=500 --no-fsync --no-prevote --quiet\n";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  auto flags = ParseFlags(argc, argv);
+  if (flags.count("help")) {
+    Usage(argv[0]);
+    return 0;
+  }
+
+  int id = BoolFlag(flags, "id-from-hostname") ? OrdinalFromHostname() : IntFlag(flags, "id", -1);
+  std::map<int, std::string> peers;
+  if (!Flag(flags, "peers").empty()) {
+    peers = ParsePeers(Flag(flags, "peers"));
+  } else if (!Flag(flags, "peer-template").empty()) {
+    peers = PeersFromTemplate(Flag(flags, "peer-template"), IntFlag(flags, "replicas", 3));
+  }
+  if (id < 0 || !peers.count(id)) {
+    Usage(argv[0]);
+    return 2;
+  }
+
+  raft::RaftConfig config;
+  config.id = id;
+  for (const auto& [pid, addr] : peers) config.members.push_back(pid);
+  config.data_dir = Flag(flags, "data-dir", "./data/node-" + std::to_string(id));
+  config.heartbeat_ms = IntFlag(flags, "heartbeat-ms", config.heartbeat_ms);
+  config.election_timeout_min_ms = IntFlag(flags, "election-min-ms", config.election_timeout_min_ms);
+  config.election_timeout_max_ms = IntFlag(flags, "election-max-ms", config.election_timeout_max_ms);
+  config.rpc_timeout_ms = IntFlag(flags, "rpc-timeout-ms", config.rpc_timeout_ms);
+  config.fsync = !BoolFlag(flags, "no-fsync");
+  config.pre_vote = !BoolFlag(flags, "no-prevote");
+  config.log_transitions = !BoolFlag(flags, "quiet");
+
+  std::string listen = Flag(flags, "listen", "0.0.0.0:" + PortOf(peers[id]));
+
+  // Block SIGINT/SIGTERM before any threads start so they're delivered to
+  // sigwait() below rather than killing the process mid-write.
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  sigaddset(&signals, SIGTERM);
+  pthread_sigmask(SIG_BLOCK, &signals, nullptr);
+
+  std::map<int, std::string> others = peers;
+  others.erase(id);
+  auto transport = std::make_shared<raft::GrpcTransport>(others);
+  raft::KvStateMachine sm;
+  raft::RaftNode node(config, transport, &sm);
+
+  RaftServiceImpl raft_service(&node);
+  KvServiceImpl kv_service(&node, &sm, peers);
+  AdminServiceImpl admin_service(&node, peers);
+
+  grpc::ServerBuilder builder;
+  builder.AddListeningPort(listen, grpc::InsecureServerCredentials());
+  builder.SetMaxReceiveMessageSize(256 * 1024 * 1024);
+  builder.RegisterService(&raft_service);
+  builder.RegisterService(&kv_service);
+  builder.RegisterService(&admin_service);
+  std::unique_ptr<grpc::Server> server = builder.BuildAndStart();
+  if (!server) {
+    std::cerr << "failed to listen on " << listen << "\n";
+    return 1;
+  }
+
+  node.Start();
+  std::cerr << "kv_raft_server: node " << id << " of " << peers.size() << " listening on " << listen
+            << ", data in " << config.data_dir << ", election timeout "
+            << config.election_timeout_min_ms << "-" << config.election_timeout_max_ms
+            << " ms, heartbeat " << config.heartbeat_ms << " ms\n";
+
+  int sig = 0;
+  sigwait(&signals, &sig);
+  std::cerr << "kv_raft_server: signal " << sig << ", shutting down\n";
+  // Stop the node first: that releases any handler blocked waiting for a
+  // commit (it returns UNAVAILABLE), so the server can drain promptly.
+  node.Stop();
+  server->Shutdown(std::chrono::system_clock::now() + milliseconds(500));
+  return 0;
+}

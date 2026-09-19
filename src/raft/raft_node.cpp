@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 
 namespace raft {
 
@@ -121,6 +124,23 @@ void RaftNode::PersistHardState() { storage_.SaveHardState({current_term_, voted
 void RaftNode::SetLeader(int leader_id) {
   if (leader_id == leader_id_) return;
   leader_id_ = leader_id;
+  if (leader_id != -1) {
+    LogTransition("leader is now " + std::to_string(leader_id) + " (term " +
+                  std::to_string(current_term_) + ")");
+  }
+}
+
+void RaftNode::LogTransition(const std::string& what) {
+  if (!config_.log_transitions) return;
+  auto now = std::chrono::system_clock::now();
+  auto t = std::chrono::system_clock::to_time_t(now);
+  auto ms = std::chrono::duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
+  std::tm tm{};
+  gmtime_r(&t, &tm);
+  std::ostringstream line;
+  line << std::put_time(&tm, "%H:%M:%S") << "." << std::setw(3) << std::setfill('0') << ms
+       << " [node " << config_.id << "] " << what << "\n";
+  std::cerr << line.str();
 }
 
 void RaftNode::AppendLocal(LogEntry entry) {
@@ -180,7 +200,11 @@ void RaftNode::BecomeFollower(uint64_t term, int leader_id) {
   }
   role_ = Role::kFollower;
   SetLeader(leader_id);
-  if (old != Role::kFollower) ResetElectionTimer();
+  if (old != Role::kFollower) {
+    ResetElectionTimer();
+    LogTransition(std::string(RoleName(old)) + " -> follower (term " +
+                  std::to_string(current_term_) + ")");
+  }
   if (old == Role::kLeader) state_cv_.notify_all();  // wake proposers so they can bail out
 }
 
@@ -199,6 +223,8 @@ void RaftNode::StartElection(bool pre_vote) {
   SetLeader(-1);
   ++election_id_;
   votes_ = 1;  // our own
+  LogTransition(std::string(pre_vote ? "pre-vote" : "election") + " for term " +
+                std::to_string(term));
   ResetElectionTimer();
 
   if (votes_ >= Majority()) {  // single-node cluster
@@ -225,6 +251,7 @@ void RaftNode::StartElection(bool pre_vote) {
 void RaftNode::BecomeLeader() {
   role_ = Role::kLeader;
   SetLeader(config_.id);
+  LogTransition("became leader for term " + std::to_string(current_term_));
 
   // A no-op in the new term: committing it commits everything before it,
   // and until it commits the leader doesn't know its commit index is
@@ -300,6 +327,53 @@ RaftNode::ProposeResult RaftNode::Propose(const std::string& command, millisecon
   }
   waiting_.erase(index);
   return r;
+}
+
+RaftNode::Code RaftNode::WaitForReadable(milliseconds timeout, int* leader_hint) {
+  std::unique_lock<std::mutex> lock(mu_);
+  const auto deadline = Clock::now() + timeout;
+  auto fail = [&]() {
+    if (leader_hint) *leader_hint = leader_id_;
+    if (stopped_) return Code::kShutdown;
+    return role_ != Role::kLeader ? Code::kNotLeader : Code::kTimeout;
+  };
+  if (stopped_ || !started_ || role_ != Role::kLeader) return fail();
+  const uint64_t term = current_term_;
+  auto lost = [&] { return stopped_ || role_ != Role::kLeader || current_term_ != term; };
+
+  // 1. Until this term's no-op commits, our commit index may lag what an
+  //    earlier leader acknowledged.
+  if (!state_cv_.wait_until(lock, deadline,
+                            [&] { return lost() || commit_index_ >= leader_first_index_; }) ||
+      lost()) {
+    return fail();
+  }
+  const uint64_t read_index = commit_index_;
+
+  // 2. Make sure we're still leader *now*. Within the lease no other node
+  //    can have been elected: followers refuse votes for a full minimum
+  //    election timeout after hearing from us, and the lease is shorter
+  //    than that. Otherwise, force a heartbeat round and wait for a
+  //    majority to answer a request sent after this read arrived.
+  const auto start = Clock::now();
+  const auto lease = milliseconds(config_.election_timeout_min_ms * 8 / 10);
+  if (start >= QuorumAckTime(start) + lease) {
+    ++read_waiters_;
+    for (auto& [peer, ps] : peer_state_) ps.last_send = Clock::time_point{};
+    replicate_cv_.notify_all();
+    bool confirmed = state_cv_.wait_until(lock, deadline, [&] {
+      return lost() || QuorumAckTime(Clock::now()) >= start;
+    });
+    --read_waiters_;
+    if (!confirmed || lost()) return fail();
+  }
+
+  // 3. Wait for the state machine to catch up to the read index.
+  if (!state_cv_.wait_until(lock, deadline, [&] { return lost() || last_applied_ >= read_index; }) ||
+      lost()) {
+    return fail();
+  }
+  return Code::kOk;
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +518,7 @@ void RaftNode::TickerLoop() {
       // accepts writes it can never commit.
       if (!peers_.empty() &&
           now - QuorumAckTime(now) > milliseconds(config_.election_timeout_max_ms)) {
+        LogTransition("lost contact with a quorum, stepping down");
         BecomeFollower(current_term_, -1);
       }
     } else if (now >= election_deadline_) {
@@ -540,6 +615,7 @@ bool RaftNode::ReplicateOnce(std::unique_lock<std::mutex>& lock, int peer) {
   // Any same-term reply, success or not, proves the peer still accepts us
   // as leader as of send_time.
   ps.last_ack_send = std::max(ps.last_ack_send, send_time);
+  if (read_waiters_ > 0) state_cv_.notify_all();
 
   if (resp.success()) {
     ps.match_index = std::max(ps.match_index, resp.match_index());

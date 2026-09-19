@@ -34,6 +34,7 @@ struct RaftConfig {
   bool pre_vote = true;
   bool fsync = true;
   size_t max_entries_per_append = 1024;
+  bool log_transitions = false;  // print role / leader changes to stderr
 };
 
 enum class Role { kFollower, kPreCandidate, kCandidate, kLeader };
@@ -93,6 +94,13 @@ class RaftNode {
   // applied (kOk), or until it's clear this node can't say (other codes).
   ProposeResult Propose(const std::string& command, std::chrono::milliseconds timeout);
 
+  // Blocks until this node can serve a linearizable read from its local
+  // state machine: it must be leader, have committed an entry in its
+  // current term, hold a valid leader lease (or confirm leadership with a
+  // fresh heartbeat round), and have applied up to the commit index it saw
+  // when the read arrived. Returns kOk or why not.
+  Code WaitForReadable(std::chrono::milliseconds timeout, int* leader_hint);
+
   // --- peer RPC handlers ---------------------------------------------------
 
   void HandleRequestVote(const RequestVoteRequest& req, RequestVoteResponse* resp);
@@ -133,6 +141,7 @@ class RaftNode {
   void BecomeLeader();
   void StartElection(bool pre_vote);
   void SetLeader(int leader_id);
+  void LogTransition(const std::string& what);
   void PersistHardState();
   void ResetElectionTimer();
   void AppendLocal(LogEntry entry);
@@ -195,6 +204,9 @@ class RaftNode {
   // Snapshot state.
   std::shared_ptr<const std::string> snapshot_data_;
   bool pending_restore_ = false;
+
+  // Linearizable reads waiting for a heartbeat round to confirm leadership.
+  int read_waiters_ = 0;
 
   // Results for proposals still being waited on.
   std::unordered_set<uint64_t> waiting_;

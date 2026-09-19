@@ -66,9 +66,6 @@ target_link_libraries(kv_proto PUBLIC PkgConfig::PROTOBUF PkgConfig::GRPCPP)
 add_executable(kv_server src/kv_server.cpp)
 target_link_libraries(kv_server PRIVATE kv_store kv_proto)
 
-# --- gRPC client: interactive REPL that talks to kv_server over the network ---
-add_executable(kv_client src/kv_client.cpp)
-target_link_libraries(kv_client PRIVATE kv_proto)
 
 # --- Concurrency stress test: many threads hitting kv_server over gRPC at once ---
 add_executable(kv_stress_test src/kv_stress_test.cpp)
@@ -129,6 +126,23 @@ add_library(raft_core
   src/kv_store.cpp)
 target_include_directories(raft_core PUBLIC include)
 target_link_libraries(raft_core PUBLIC raft_messages Threads::Threads)
+
+# --- gRPC networking: peer transport + leader-aware client library ---
+add_library(raft_net src/raft/grpc_transport.cpp src/kv_client_lib.cpp)
+target_include_directories(raft_net PUBLIC include)
+target_link_libraries(raft_net PUBLIC raft_grpc kv_proto)
+
+# --- Raft cluster member ---
+add_executable(kv_raft_server src/kv_raft_server.cpp)
+target_link_libraries(kv_raft_server PRIVATE raft_core raft_net)
+
+# --- Interactive client (works against a Raft cluster or the old coordinator) ---
+add_executable(kv_client src/kv_client.cpp)
+target_link_libraries(kv_client PRIVATE raft_net)
+
+# --- Operator tool: cluster status / find leader ---
+add_executable(kv_admin src/kv_admin.cpp)
+target_link_libraries(kv_admin PRIVATE raft_net)
 
 # --- Tests ---
 enable_testing()
