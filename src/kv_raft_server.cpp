@@ -256,7 +256,8 @@ void Usage(const char* prog) {
       << "  --listen=ADDR             default 0.0.0.0:<this node's port>\n"
       << "  --data-dir=DIR            default ./data/node-<id>\n"
       << "  --heartbeat-ms=50 --election-min-ms=300 --election-max-ms=600\n"
-      << "  --rpc-timeout-ms=500 --no-fsync --no-prevote --quiet\n";
+      << "  --rpc-timeout-ms=500 --snapshot-threshold=10000\n"
+      << "  --no-fsync --no-prevote --quiet\n";
 }
 
 }  // namespace
@@ -288,6 +289,8 @@ int main(int argc, char** argv) {
   config.election_timeout_min_ms = IntFlag(flags, "election-min-ms", config.election_timeout_min_ms);
   config.election_timeout_max_ms = IntFlag(flags, "election-max-ms", config.election_timeout_max_ms);
   config.rpc_timeout_ms = IntFlag(flags, "rpc-timeout-ms", config.rpc_timeout_ms);
+  config.snapshot_threshold = static_cast<uint64_t>(
+      IntFlag(flags, "snapshot-threshold", static_cast<int>(config.snapshot_threshold)));
   config.fsync = !BoolFlag(flags, "no-fsync");
   config.pre_vote = !BoolFlag(flags, "no-prevote");
   config.log_transitions = !BoolFlag(flags, "quiet");

@@ -163,6 +163,24 @@ void RaftNode::TruncateLocal(uint64_t first_removed) {
   ++truncate_generation_;
 }
 
+void RaftNode::CompactLog(uint64_t index, uint64_t term, std::string data) {
+  std::vector<LogEntry> retained(log_.begin() + static_cast<long>(index - FirstIndex()) + 1,
+                                 log_.end());
+  storage_.SaveSnapshot({index, term}, data, retained);
+  log_.erase(log_.begin(), log_.begin() + static_cast<long>(index - FirstIndex()));
+  LogEntry sentinel;
+  sentinel.set_index(index);
+  sentinel.set_term(term);
+  log_.front() = std::move(sentinel);
+  snapshot_data_ = std::make_shared<const std::string>(std::move(data));
+  // SaveSnapshot rewrote and synced the WAL, so everything retained is on
+  // disk; bump the generation so an fsync of the old file doesn't count.
+  durable_index_ = LastIndex();
+  ++truncate_generation_;
+  durable_cv_.notify_all();
+  MaybeAdvanceCommit();
+}
+
 RaftNode::Clock::time_point RaftNode::QuorumAckTime(Clock::time_point now) const {
   // The leader always "acks" itself at `now`. The k-th most recent ack,
   // k = majority, is the newest point in time at which a majority of the
@@ -500,8 +518,45 @@ void RaftNode::HandleAppendEntries(const AppendEntriesRequest& req, AppendEntrie
 
 void RaftNode::HandleInstallSnapshot(const InstallSnapshotRequest& req,
                                      InstallSnapshotResponse* resp) {
+  std::lock_guard<std::mutex> append_lock(append_mu_);
   std::lock_guard<std::mutex> lock(mu_);
   resp->set_term(current_term_);
+  if (!started_ || stopped_) return;
+  if (req.term() < current_term_) return;
+  if (req.term() > current_term_ || role_ != Role::kFollower) {
+    BecomeFollower(req.term(), req.leader_id());
+  }
+  SetLeader(req.leader_id());
+  last_leader_contact_ = Clock::now();
+  ResetElectionTimer();
+  resp->set_term(current_term_);
+
+  const uint64_t index = req.last_included_index();
+  const uint64_t term = req.last_included_term();
+  if (index <= commit_index_) return;  // nothing we don't already have committed
+
+  // If our log already contains the snapshot's last entry, the entries
+  // after it are still valid; otherwise the snapshot replaces everything.
+  std::vector<LogEntry> retained;
+  if (index <= LastIndex() && TermAt(index) == term) {
+    retained.assign(log_.begin() + static_cast<long>(index - FirstIndex()) + 1, log_.end());
+  }
+  storage_.SaveSnapshot({index, term}, req.data(), retained);
+
+  log_.clear();
+  LogEntry sentinel;
+  sentinel.set_index(index);
+  sentinel.set_term(term);
+  log_.push_back(std::move(sentinel));
+  for (auto& e : retained) log_.push_back(std::move(e));
+
+  snapshot_data_ = std::make_shared<const std::string>(req.data());
+  commit_index_ = index;
+  durable_index_ = LastIndex();
+  ++truncate_generation_;
+  pending_restore_ = true;  // the applier loads it into the state machine
+  apply_cv_.notify_one();
+  LogTransition("installed snapshot through index " + std::to_string(index));
 }
 
 // ---------------------------------------------------------------------------
@@ -580,8 +635,48 @@ void RaftNode::ReplicatorLoop(int peer) {
   }
 }
 
+bool RaftNode::SendSnapshot(std::unique_lock<std::mutex>& lock, int peer) {
+  PeerState& ps = peer_state_[peer];
+  const uint64_t term = current_term_;
+  const auto send_time = Clock::now();
+  ps.last_send = send_time;
+
+  InstallSnapshotRequest req;
+  req.set_term(term);
+  req.set_leader_id(config_.id);
+  req.set_last_included_index(FirstIndex());
+  req.set_last_included_term(TermAt(FirstIndex()));
+  auto data = snapshot_data_;
+
+  lock.unlock();
+  req.set_data(*data);  // copy outside the lock; snapshots can be large
+  InstallSnapshotResponse resp;
+  bool ok = transport_->InstallSnapshot(peer, req, &resp,
+                                        milliseconds(config_.rpc_timeout_ms * 10));
+  lock.lock();
+
+  if (stopped_) return false;
+  if (!ok) {
+    ps.retry_after = send_time + milliseconds(config_.heartbeat_ms);
+    return false;
+  }
+  if (resp.term() > current_term_) {
+    BecomeFollower(resp.term(), -1);
+    return false;
+  }
+  if (role_ != Role::kLeader || current_term_ != term) return false;
+  ps.last_ack_send = std::max(ps.last_ack_send, send_time);
+  ps.match_index = std::max(ps.match_index, req.last_included_index());
+  ps.next_index = ps.match_index + 1;
+  MaybeAdvanceCommit();
+  return true;
+}
+
 bool RaftNode::ReplicateOnce(std::unique_lock<std::mutex>& lock, int peer) {
   PeerState& ps = peer_state_[peer];
+  // The entries this peer needs next were compacted away: ship the snapshot.
+  if (ps.next_index <= FirstIndex()) return SendSnapshot(lock, peer);
+
   const uint64_t term = current_term_;
   const auto send_time = Clock::now();
   ps.last_send = send_time;
@@ -663,8 +758,21 @@ void RaftNode::FlusherLoop() {
 void RaftNode::ApplyLoop() {
   std::unique_lock<std::mutex> lock(mu_);
   while (true) {
-    apply_cv_.wait(lock, [&] { return stopped_ || commit_index_ > last_applied_; });
+    apply_cv_.wait(lock,
+                   [&] { return stopped_ || pending_restore_ || commit_index_ > last_applied_; });
     if (stopped_) return;
+
+    if (pending_restore_) {
+      pending_restore_ = false;
+      auto data = snapshot_data_;
+      const uint64_t index = FirstIndex();
+      lock.unlock();
+      sm_->Restore(*data);
+      lock.lock();
+      last_applied_ = std::max(last_applied_, index);
+      state_cv_.notify_all();
+      continue;
+    }
 
     const uint64_t from = last_applied_ + 1;
     const uint64_t to = std::min<uint64_t>(commit_index_, last_applied_ + 512);
@@ -685,6 +793,20 @@ void RaftNode::ApplyLoop() {
     }
     last_applied_ = to;
     state_cv_.notify_all();
+
+    if (config_.snapshot_threshold > 0 && !pending_restore_ &&
+        last_applied_ - FirstIndex() >= config_.snapshot_threshold) {
+      // Only this thread mutates the state machine, so a snapshot taken
+      // now reflects exactly last_applied_.
+      const uint64_t index = last_applied_;
+      const uint64_t term = TermAt(index);
+      lock.unlock();
+      std::string data = sm_->TakeSnapshot();
+      lock.lock();
+      if (!stopped_ && !pending_restore_ && index > FirstIndex()) {
+        CompactLog(index, term, std::move(data));
+      }
+    }
   }
 }
 

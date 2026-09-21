@@ -158,3 +158,7 @@ add_test(NAME election_test COMMAND election_test)
 add_executable(replication_test tests/replication_test.cpp)
 target_link_libraries(replication_test PRIVATE raft_core)
 add_test(NAME replication_test COMMAND replication_test)
+
+add_executable(snapshot_test tests/snapshot_test.cpp)
+target_link_libraries(snapshot_test PRIVATE raft_core)
+add_test(NAME snapshot_test COMMAND snapshot_test)

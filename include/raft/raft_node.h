@@ -34,6 +34,9 @@ struct RaftConfig {
   bool pre_vote = true;
   bool fsync = true;
   size_t max_entries_per_append = 1024;
+  // Snapshot + compact the log once this many applied entries have piled
+  // up past the last snapshot (0 disables).
+  uint64_t snapshot_threshold = 10000;
   bool log_transitions = false;  // print role / leader changes to stderr
 };
 
@@ -147,6 +150,7 @@ class RaftNode {
   void AppendLocal(LogEntry entry);
   void TruncateLocal(uint64_t first_removed);
   void MaybeAdvanceCommit();
+  void CompactLog(uint64_t index, uint64_t term, std::string data);
   Clock::time_point QuorumAckTime(Clock::time_point now) const;
   int Majority() const { return static_cast<int>(config_.members.size()) / 2 + 1; }
 
@@ -157,6 +161,7 @@ class RaftNode {
   void ApplyLoop();
   void SendVoteRequest(int peer, RequestVoteRequest req, uint64_t election_id);
   bool ReplicateOnce(std::unique_lock<std::mutex>& lock, int peer);
+  bool SendSnapshot(std::unique_lock<std::mutex>& lock, int peer);
 
   const RaftConfig config_;
   std::shared_ptr<RaftTransport> transport_;
