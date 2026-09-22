@@ -1,0 +1,23 @@
+# Local 3-process cluster (scripts/raft_cluster.sh), Apple M-series laptop,
+# fsync on (macOS fsync, not F_FULLFSYNC), 5 s per level.
+$ ./build/kv_benchmark --threads=1,4,8,16,32,64 --duration-s=5
+
+Workload: 20% PUT / 80% GET, 1000 keys, 64B values
+
+threads     ops/sec   p50(ms)   p95(ms)   p99(ms)  p99.9(ms)   max(ms)  putp99(ms)  errors  retries
+1             16987      0.03      0.14      0.24       0.57     15.25        0.39       0        1
+4             26080      0.12      0.34      0.44       1.17     23.37        0.56       0        4
+8             30931      0.22      0.51      0.61       0.80      7.01        0.69       0        8
+16            34579      0.43      0.79      0.94       1.14      5.06        1.06       0       16
+32            36310      0.83      1.45      1.85       5.08     25.45        2.18       0       32
+64            38312      1.66      2.43      2.89       3.55     14.90        3.29       0       64
+
+$ ./build/kv_benchmark --threads=1,8,32,64 --duration-s=4 --write-ratio=1.0
+
+threads     ops/sec   p50(ms)   p95(ms)   p99(ms)  p99.9(ms)   max(ms)  putp99(ms)  errors  retries
+1              7332      0.13      0.17      0.24       0.52      6.20        0.24       0        1
+8             18018      0.44      0.58      0.66       1.24      6.45        0.66       0        8
+32            25937      1.19      1.78      2.10       5.28     16.73        2.10       0       32
+64            27920      2.21      3.30      3.85      14.88     21.12        3.85       0       64
+
+(retries = one redirect per client thread on its first request, before it learns the leader)

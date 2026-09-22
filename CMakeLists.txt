@@ -85,7 +85,7 @@ target_link_libraries(consistent_hash_demo PRIVATE kv_hash)
 
 # --- Benchmark suite: throughput/latency vs. concurrency ---
 add_executable(kv_benchmark src/kv_benchmark.cpp)
-target_link_libraries(kv_benchmark PRIVATE kv_proto)
+target_link_libraries(kv_benchmark PRIVATE raft_net)
 
 # =====================================================================
 # Raft-replicated store
