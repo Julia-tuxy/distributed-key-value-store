@@ -120,6 +120,7 @@ target_link_libraries(raft_grpc PUBLIC raft_messages PkgConfig::GRPCPP)
 
 # --- Raft core: storage, consensus, state machine (transport-agnostic) ---
 add_library(raft_core
+  src/metrics/metrics.cpp
   src/raft/storage.cpp
   src/raft/raft_node.cpp
   src/raft/kv_state_machine.cpp

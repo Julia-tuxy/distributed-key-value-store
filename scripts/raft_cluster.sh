@@ -8,7 +8,8 @@
 #   scripts/raft_cluster.sh status                              role/term/indexes per node
 #   scripts/raft_cluster.sh endpoints                           comma-separated client endpoints
 #
-# Node i listens on port 7000+i+1 (clients and peers share it) and keeps
+# Node i listens on port 7000+i+1 (clients and peers share it), serves
+# Prometheus metrics on 9100+i+1, and keeps
 # its WAL/snapshot in $KV_CLUSTER_DIR/node-i. Set KV_CLEAN=1 on start to
 # wipe old data first.
 set -euo pipefail
@@ -37,7 +38,7 @@ start_node() {
   shift 2
   mkdir -p "$CLUSTER_DIR"
   "$BUILD_DIR/kv_raft_server" --id="$i" --peers="$(peers "$n")" \
-    --data-dir="$CLUSTER_DIR/node-$i" "$@" $(cat "$CLUSTER_DIR/flags" 2>/dev/null || true) \
+    --data-dir="$CLUSTER_DIR/node-$i" --metrics-port=$((9100 + i + 1)) "$@" $(cat "$CLUSTER_DIR/flags" 2>/dev/null || true) \
     >>"$CLUSTER_DIR/node-$i.log" 2>&1 &
   echo $! >"$CLUSTER_DIR/node-$i.pid"
   echo "node $i: pid $!, port $((BASE_PORT + i + 1))"

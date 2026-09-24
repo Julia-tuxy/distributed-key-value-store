@@ -1,0 +1,43 @@
+groups:
+  - name: raft
+    rules:
+      # Leader-side commit latency percentiles (append -> committed).
+      - record: raft:commit_latency_seconds:p99
+        expr: histogram_quantile(0.99, sum by (le) (rate(raft_commit_latency_seconds_bucket[30s]) and on(instance) raft_is_leader == 1))
+      - record: raft:commit_latency_seconds:p50
+        expr: histogram_quantile(0.50, sum by (le) (rate(raft_commit_latency_seconds_bucket[30s]) and on(instance) raft_is_leader == 1))
+
+      # Client-visible PUT latency at the server.
+      - record: kv:put_latency_seconds:p99
+        expr: histogram_quantile(0.99, sum by (le) (rate(kv_request_duration_seconds_bucket{op="put"}[30s])))
+
+      # Worst replication lag across followers, from the leader's view.
+      - record: raft:replication_lag_entries:max
+        expr: max(raft_replication_lag_entries and on(instance) raft_is_leader == 1)
+
+      # Leadership churn: elections actually held (not pre-votes) and leader
+      # changes, cluster-wide.
+      - record: raft:elections:rate1m
+        expr: sum(rate(raft_elections_started_total{phase="vote"}[1m]))
+      - record: raft:leader_changes:increase5m
+        expr: max(increase(raft_leader_changes_total[5m]))
+
+      # How close heartbeat gaps come to the election timeout: the fraction
+      # of gaps longer than the configured minimum election timeout is the
+      # rate at which followers *could* start spurious elections.
+      - record: raft:leader_contact_gap_seconds:p99
+        expr: histogram_quantile(0.99, sum by (le) (rate(raft_leader_contact_gap_seconds_bucket[1m])))
+
+      - alert: RaftLeaderFlapping
+        expr: raft:leader_changes:increase5m > 3
+        for: 1m
+        annotations:
+          summary: "More than 3 leader changes in 5 minutes -- check election timeouts vs. network latency"
+      - alert: RaftNoLeader
+        expr: max(raft_is_leader) == 0
+        for: 10s
+        annotations:
+          summary: "No node reports itself leader"
+      - alert: RaftFollowerLagging
+        expr: raft:replication_lag_entries:max > 10000
+        for: 1m

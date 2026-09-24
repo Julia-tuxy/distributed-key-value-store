@@ -30,9 +30,85 @@ RaftNode::RaftNode(RaftConfig config, std::shared_ptr<RaftTransport> transport, 
   for (int m : config_.members) {
     if (m != config_.id) peers_.push_back(m);
   }
+  InitMetrics();
 }
 
-RaftNode::~RaftNode() { Stop(); }
+RaftNode::~RaftNode() {
+  Stop();
+  registry_->RemoveCollector(collector_id_);
+}
+
+void RaftNode::InitMetrics() {
+  if (config_.metrics != nullptr) {
+    registry_ = config_.metrics;
+  } else {
+    own_registry_ = std::make_unique<metrics::Registry>();
+    registry_ = own_registry_.get();
+  }
+  auto& r = *registry_;
+  m_.leader_changes = r.GetCounter("raft_leader_changes_total",
+                                   "Times this node observed a new leader (including itself)");
+  m_.pre_votes = r.GetCounter("raft_elections_started_total",
+                              "Election attempts started by this node", {{"phase", "pre_vote"}});
+  m_.elections = r.GetCounter("raft_elections_started_total",
+                              "Election attempts started by this node", {{"phase", "vote"}});
+  m_.became_leader = r.GetCounter("raft_became_leader_total", "Times this node won an election");
+  m_.quorum_stepdowns = r.GetCounter("raft_check_quorum_stepdowns_total",
+                                     "Times this leader stepped down after losing its quorum");
+  m_.snapshots_taken = r.GetCounter("raft_snapshots_taken_total", "Local log compactions");
+  m_.snapshots_installed =
+      r.GetCounter("raft_snapshots_installed_total", "Snapshots received from the leader");
+  m_.commit_latency = r.GetHistogram(
+      "raft_commit_latency_seconds",
+      "Leader: time from appending a client command to the log until it is committed",
+      metrics::LatencyBuckets());
+  m_.append_rpc_latency = r.GetHistogram("raft_append_entries_rpc_seconds",
+                                         "Leader: AppendEntries round-trip time (successful RPCs)",
+                                         metrics::LatencyBuckets());
+  m_.fsync_latency =
+      r.GetHistogram("raft_wal_fsync_seconds", "WAL fsync duration", metrics::LatencyBuckets());
+  m_.leader_contact_gap = r.GetHistogram(
+      "raft_leader_contact_gap_seconds",
+      "Follower: time between consecutive AppendEntries from the same leader. Gaps near the "
+      "election timeout are what trigger spurious elections",
+      {0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 2, 5});
+  for (int p : peers_) {
+    metrics::Labels l{{"peer", std::to_string(p)}};
+    lag_gauges_[p] = r.GetGauge("raft_replication_lag_entries",
+                                "Leader: entries the peer is behind the leader's last log index", l);
+    ack_age_gauges_[p] = r.GetGauge(
+        "raft_peer_ack_age_seconds",
+        "Leader: age of the newest AppendEntries the peer has acknowledged", l);
+  }
+  collector_id_ = r.AddCollector([this] { CollectMetrics(); });
+}
+
+void RaftNode::CollectMetrics() {
+  std::lock_guard<std::mutex> lock(mu_);
+  if (log_.empty()) return;
+  auto& r = *registry_;
+  r.GetGauge("raft_term", "Current term")->Set(static_cast<double>(current_term_));
+  r.GetGauge("raft_role", "0=follower 1=pre-candidate 2=candidate 3=leader")
+      ->Set(static_cast<double>(static_cast<int>(role_)));
+  r.GetGauge("raft_is_leader", "1 if this node is the leader")->Set(role_ == Role::kLeader ? 1 : 0);
+  r.GetGauge("raft_leader_id", "Id of the leader this node follows (-1 if unknown)")
+      ->Set(leader_id_);
+  r.GetGauge("raft_commit_index", "Highest committed log index")->Set(static_cast<double>(commit_index_));
+  r.GetGauge("raft_applied_index", "Highest applied log index")->Set(static_cast<double>(last_applied_));
+  r.GetGauge("raft_last_log_index", "Last index in the local log")->Set(static_cast<double>(LastIndex()));
+  r.GetGauge("raft_snapshot_index", "Last index covered by the snapshot")
+      ->Set(static_cast<double>(FirstIndex()));
+  r.GetGauge("raft_apply_lag_entries", "Committed entries not yet applied")
+      ->Set(static_cast<double>(commit_index_ - last_applied_));
+  auto now = Clock::now();
+  for (int p : peers_) {
+    const auto& ps = peer_state_.at(p);
+    bool leader = role_ == Role::kLeader;
+    lag_gauges_[p]->Set(leader ? static_cast<double>(LastIndex() - std::min(ps.match_index, LastIndex())) : 0);
+    ack_age_gauges_[p]->Set(
+        leader ? std::chrono::duration<double>(now - ps.last_ack_send).count() : 0);
+  }
+}
 
 void RaftNode::Start() {
   std::unique_lock<std::mutex> lock(mu_);
@@ -125,6 +201,7 @@ void RaftNode::SetLeader(int leader_id) {
   if (leader_id == leader_id_) return;
   leader_id_ = leader_id;
   if (leader_id != -1) {
+    m_.leader_changes->Inc();
     LogTransition("leader is now " + std::to_string(leader_id) + " (term " +
                   std::to_string(current_term_) + ")");
   }
@@ -173,6 +250,7 @@ void RaftNode::CompactLog(uint64_t index, uint64_t term, std::string data) {
   sentinel.set_term(term);
   log_.front() = std::move(sentinel);
   snapshot_data_ = std::make_shared<const std::string>(std::move(data));
+  m_.snapshots_taken->Inc();
   // SaveSnapshot rewrote and synced the WAL, so everything retained is on
   // disk; bump the generation so an fsync of the old file doesn't count.
   durable_index_ = LastIndex();
@@ -202,6 +280,12 @@ void RaftNode::MaybeAdvanceCommit() {
   if (n > commit_index_ && TermAt(n) == current_term_) {
     commit_index_ = n;
     apply_cv_.notify_one();
+    auto now = Clock::now();
+    while (!proposal_times_.empty() && proposal_times_.front().first <= n) {
+      m_.commit_latency->Observe(
+          std::chrono::duration<double>(now - proposal_times_.front().second).count());
+      proposal_times_.pop_front();
+    }
   }
 }
 
@@ -241,6 +325,7 @@ void RaftNode::StartElection(bool pre_vote) {
   SetLeader(-1);
   ++election_id_;
   votes_ = 1;  // our own
+  (pre_vote ? m_.pre_votes : m_.elections)->Inc();
   LogTransition(std::string(pre_vote ? "pre-vote" : "election") + " for term " +
                 std::to_string(term));
   ResetElectionTimer();
@@ -270,6 +355,8 @@ void RaftNode::BecomeLeader() {
   role_ = Role::kLeader;
   SetLeader(config_.id);
   LogTransition("became leader for term " + std::to_string(current_term_));
+  m_.became_leader->Inc();
+  proposal_times_.clear();
 
   // A no-op in the new term: committing it commits everything before it,
   // and until it commits the leader doesn't know its commit index is
@@ -319,6 +406,7 @@ RaftNode::ProposeResult RaftNode::Propose(const std::string& command, millisecon
   r.index = index;
 
   AppendLocal(std::move(entry));
+  proposal_times_.emplace_back(index, Clock::now());
   waiting_.insert(index);
   replicate_cv_.notify_all();
 
@@ -443,8 +531,12 @@ void RaftNode::HandleAppendEntries(const AppendEntriesRequest& req, AppendEntrie
   if (req.term() > current_term_ || role_ != Role::kFollower) {
     BecomeFollower(req.term(), req.leader_id());
   }
+  auto contact = Clock::now();
+  if (leader_id_ == req.leader_id() && last_leader_contact_ != Clock::time_point{}) {
+    m_.leader_contact_gap->Observe(std::chrono::duration<double>(contact - last_leader_contact_).count());
+  }
   SetLeader(req.leader_id());
-  last_leader_contact_ = Clock::now();
+  last_leader_contact_ = contact;
   ResetElectionTimer();
   resp->set_term(current_term_);
 
@@ -555,6 +647,7 @@ void RaftNode::HandleInstallSnapshot(const InstallSnapshotRequest& req,
   durable_index_ = LastIndex();
   ++truncate_generation_;
   pending_restore_ = true;  // the applier loads it into the state machine
+  m_.snapshots_installed->Inc();
   apply_cv_.notify_one();
   LogTransition("installed snapshot through index " + std::to_string(index));
 }
@@ -574,6 +667,7 @@ void RaftNode::TickerLoop() {
       if (!peers_.empty() &&
           now - QuorumAckTime(now) > milliseconds(config_.election_timeout_max_ms)) {
         LogTransition("lost contact with a quorum, stepping down");
+        m_.quorum_stepdowns->Inc();
         BecomeFollower(current_term_, -1);
       }
     } else if (now >= election_deadline_) {
@@ -712,6 +806,7 @@ bool RaftNode::ReplicateOnce(std::unique_lock<std::mutex>& lock, int peer) {
   ps.last_ack_send = std::max(ps.last_ack_send, send_time);
   if (read_waiters_ > 0) state_cv_.notify_all();
 
+  m_.append_rpc_latency->Observe(std::chrono::duration<double>(Clock::now() - send_time).count());
   if (resp.success()) {
     ps.match_index = std::max(ps.match_index, resp.match_index());
     ps.next_index = ps.match_index + 1;
@@ -745,7 +840,9 @@ void RaftNode::FlusherLoop() {
     const uint64_t target = LastIndex();
     const uint64_t generation = truncate_generation_;
     lock.unlock();
+    auto t0 = Clock::now();
     storage_.Sync();  // one fsync covers every append made before it: group commit
+    m_.fsync_latency->Observe(std::chrono::duration<double>(Clock::now() - t0).count());
     lock.lock();
     if (generation == truncate_generation_ && target > durable_index_) {
       durable_index_ = target;

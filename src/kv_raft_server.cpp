@@ -25,6 +25,7 @@
 #include <grpcpp/grpcpp.h>
 
 #include "kv.grpc.pb.h"
+#include "metrics/metrics.h"
 #include "raft.grpc.pb.h"
 #include "raft/grpc_transport.h"
 #include "raft/kv_state_machine.h"
@@ -147,13 +148,74 @@ class RaftServiceImpl final : public raft::Raft::Service {
   raft::RaftNode* node_;
 };
 
+// Per-operation request latency and outcome counts.
+class RequestMetrics {
+ public:
+  RequestMetrics(metrics::Registry* r, const std::string& op) : registry_(r), op_(op) {
+    latency_ = r->GetHistogram("kv_request_duration_seconds",
+                               "Client request latency at the server, by operation and outcome",
+                               metrics::LatencyBuckets(), {{"op", op}});
+  }
+  void Record(std::chrono::steady_clock::time_point start, const grpc::Status& s) {
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (s.ok()) latency_->Observe(secs);
+    Outcome(s)->Inc();
+  }
+
+ private:
+  metrics::Counter* Outcome(const grpc::Status& s) {
+    const char* outcome = "ok";
+    if (!s.ok()) outcome = s.error_message() == "not leader" ? "not_leader" : "error";
+    return registry_->GetCounter("kv_requests_total", "Client requests by operation and outcome",
+                                 {{"op", op_}, {"outcome", outcome}});
+  }
+  metrics::Registry* registry_;
+  std::string op_;
+  metrics::Histogram* latency_;
+};
+
 class KvServiceImpl final : public kv::KeyValueStore::Service {
  public:
-  KvServiceImpl(raft::RaftNode* node, raft::KvStateMachine* sm, std::map<int, std::string> peers)
-      : node_(node), sm_(sm), peers_(std::move(peers)) {}
+  KvServiceImpl(raft::RaftNode* node, raft::KvStateMachine* sm, std::map<int, std::string> peers,
+                metrics::Registry* registry)
+      : node_(node),
+        sm_(sm),
+        peers_(std::move(peers)),
+        get_metrics_(registry, "get"),
+        put_metrics_(registry, "put"),
+        delete_metrics_(registry, "delete") {}
 
   grpc::Status Get(grpc::ServerContext* ctx, const kv::GetRequest* req,
                    kv::GetResponse* resp) override {
+    auto start = std::chrono::steady_clock::now();
+    auto s = DoGet(ctx, req, resp);
+    get_metrics_.Record(start, s);
+    return s;
+  }
+
+  grpc::Status Put(grpc::ServerContext* ctx, const kv::PutRequest* req,
+                   kv::PutResponse* resp) override {
+    auto start = std::chrono::steady_clock::now();
+    auto s = DoPut(ctx, req, resp);
+    put_metrics_.Record(start, s);
+    return s;
+  }
+
+  grpc::Status Delete(grpc::ServerContext* ctx, const kv::DeleteRequest* req,
+                      kv::DeleteResponse* resp) override {
+    auto start = std::chrono::steady_clock::now();
+    auto s = DoDelete(ctx, req, resp);
+    delete_metrics_.Record(start, s);
+    return s;
+  }
+
+  grpc::Status Ping(grpc::ServerContext*, const kv::PingRequest*, kv::PingResponse* resp) override {
+    resp->set_ok(true);
+    return grpc::Status::OK;
+  }
+
+ private:
+  grpc::Status DoGet(grpc::ServerContext* ctx, const kv::GetRequest* req, kv::GetResponse* resp) {
     int hint = -1;
     Code code = node_->WaitForReadable(Budget(ctx), &hint);
     if (code != Code::kOk) return Error(ctx, code, hint);
@@ -163,28 +225,21 @@ class KvServiceImpl final : public kv::KeyValueStore::Service {
     return grpc::Status::OK;
   }
 
-  grpc::Status Put(grpc::ServerContext* ctx, const kv::PutRequest* req,
-                   kv::PutResponse* resp) override {
+  grpc::Status DoPut(grpc::ServerContext* ctx, const kv::PutRequest* req, kv::PutResponse* resp) {
     auto r = node_->Propose(raft::KvStateMachine::EncodePut(req->key(), req->value()), Budget(ctx));
     if (r.code != Code::kOk) return Error(ctx, r.code, r.leader_hint);
     resp->set_success(true);
     return grpc::Status::OK;
   }
 
-  grpc::Status Delete(grpc::ServerContext* ctx, const kv::DeleteRequest* req,
-                      kv::DeleteResponse* resp) override {
+  grpc::Status DoDelete(grpc::ServerContext* ctx, const kv::DeleteRequest* req,
+                        kv::DeleteResponse* resp) {
     auto r = node_->Propose(raft::KvStateMachine::EncodeDelete(req->key()), Budget(ctx));
     if (r.code != Code::kOk) return Error(ctx, r.code, r.leader_hint);
     resp->set_existed(r.result == "1");
     return grpc::Status::OK;
   }
 
-  grpc::Status Ping(grpc::ServerContext*, const kv::PingRequest*, kv::PingResponse* resp) override {
-    resp->set_ok(true);
-    return grpc::Status::OK;
-  }
-
- private:
   // How long we may block: the client's remaining deadline, capped.
   static milliseconds Budget(grpc::ServerContext* ctx) {
     auto remaining = std::chrono::duration_cast<milliseconds>(ctx->deadline() -
@@ -219,6 +274,7 @@ class KvServiceImpl final : public kv::KeyValueStore::Service {
   raft::RaftNode* node_;
   raft::KvStateMachine* sm_;
   std::map<int, std::string> peers_;
+  RequestMetrics get_metrics_, put_metrics_, delete_metrics_;
 };
 
 class AdminServiceImpl final : public raft::RaftAdmin::Service {
@@ -257,6 +313,7 @@ void Usage(const char* prog) {
       << "  --data-dir=DIR            default ./data/node-<id>\n"
       << "  --heartbeat-ms=50 --election-min-ms=300 --election-max-ms=600\n"
       << "  --rpc-timeout-ms=500 --snapshot-threshold=10000\n"
+      << "  --metrics-port=9100        Prometheus /metrics and /healthz (0 disables)\n"
       << "  --no-fsync --no-prevote --quiet\n";
 }
 
@@ -297,6 +354,15 @@ int main(int argc, char** argv) {
 
   std::string listen = Flag(flags, "listen", "0.0.0.0:" + PortOf(peers[id]));
 
+  metrics::Registry registry;
+  config.metrics = &registry;
+  registry.GetGauge("raft_election_timeout_min_seconds", "Configured minimum election timeout")
+      ->Set(config.election_timeout_min_ms / 1000.0);
+  registry.GetGauge("raft_heartbeat_interval_seconds", "Configured heartbeat interval")
+      ->Set(config.heartbeat_ms / 1000.0);
+  int metrics_port = IntFlag(flags, "metrics-port", 9100);
+  std::unique_ptr<metrics::HttpExposer> exposer;
+
   // Block SIGINT/SIGTERM before any threads start so they're delivered to
   // sigwait() below rather than killing the process mid-write.
   sigset_t signals;
@@ -312,7 +378,7 @@ int main(int argc, char** argv) {
   raft::RaftNode node(config, transport, &sm);
 
   RaftServiceImpl raft_service(&node);
-  KvServiceImpl kv_service(&node, &sm, peers);
+  KvServiceImpl kv_service(&node, &sm, peers, &registry);
   AdminServiceImpl admin_service(&node, peers);
 
   grpc::ServerBuilder builder;
@@ -328,16 +394,19 @@ int main(int argc, char** argv) {
   }
 
   node.Start();
+  if (metrics_port > 0) exposer = std::make_unique<metrics::HttpExposer>(&registry, metrics_port);
   std::cerr << "kv_raft_server: node " << id << " of " << peers.size() << " listening on " << listen
             << ", data in " << config.data_dir << ", election timeout "
             << config.election_timeout_min_ms << "-" << config.election_timeout_max_ms
-            << " ms, heartbeat " << config.heartbeat_ms << " ms\n";
+            << " ms, heartbeat " << config.heartbeat_ms << " ms, metrics on :" << metrics_port
+            << "\n";
 
   int sig = 0;
   sigwait(&signals, &sig);
   std::cerr << "kv_raft_server: signal " << sig << ", shutting down\n";
   // Stop the node first: that releases any handler blocked waiting for a
   // commit (it returns UNAVAILABLE), so the server can drain promptly.
+  exposer.reset();
   node.Stop();
   server->Shutdown(std::chrono::system_clock::now() + milliseconds(500));
   return 0;

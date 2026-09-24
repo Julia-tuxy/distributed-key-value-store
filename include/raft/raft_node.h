@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "metrics/metrics.h"
 #include "raft.pb.h"
 #include "raft/state_machine.h"
 #include "raft/storage.h"
@@ -38,6 +39,8 @@ struct RaftConfig {
   // up past the last snapshot (0 disables).
   uint64_t snapshot_threshold = 10000;
   bool log_transitions = false;  // print role / leader changes to stderr
+  // Where to register Prometheus metrics; a private registry if null.
+  metrics::Registry* metrics = nullptr;
 };
 
 enum class Role { kFollower, kPreCandidate, kCandidate, kLeader };
@@ -124,6 +127,24 @@ class RaftNode {
     Clock::time_point retry_after{};  // back off after a failed RPC instead of spinning
     Clock::time_point last_ack_send{};  // send time of the newest request the peer answered in our term
   };
+
+  // Hot-path instruments; slow-changing values (indexes, per-peer lag) are
+  // read by a scrape-time collector instead.
+  struct Instruments {
+    metrics::Counter* leader_changes;
+    metrics::Counter* pre_votes;
+    metrics::Counter* elections;
+    metrics::Counter* became_leader;
+    metrics::Counter* quorum_stepdowns;
+    metrics::Counter* snapshots_taken;
+    metrics::Counter* snapshots_installed;
+    metrics::Histogram* commit_latency;
+    metrics::Histogram* append_rpc_latency;
+    metrics::Histogram* fsync_latency;
+    metrics::Histogram* leader_contact_gap;
+  };
+  void InitMetrics();
+  void CollectMetrics();
 
   struct ApplyResult {
     uint64_t term = 0;
@@ -216,6 +237,14 @@ class RaftNode {
   // Results for proposals still being waited on.
   std::unordered_set<uint64_t> waiting_;
   std::unordered_map<uint64_t, ApplyResult> results_;
+
+  // Metrics.
+  std::unique_ptr<metrics::Registry> own_registry_;
+  metrics::Registry* registry_ = nullptr;
+  Instruments m_{};
+  int collector_id_ = -1;
+  std::map<int, metrics::Gauge*> lag_gauges_, ack_age_gauges_;
+  std::deque<std::pair<uint64_t, Clock::time_point>> proposal_times_;  // leader: index -> append time
 
   bool started_ = false;
   bool stopped_ = false;
