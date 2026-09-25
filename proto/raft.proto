@@ -119,6 +119,21 @@ message StatusResponse {
   uint64 snapshot_index = 9;
 }
 
+// Network faults a node applies to its own peer traffic, the way tc/netem
+// on the node's interface would: outgoing requests and outgoing responses
+// are delayed by delay_ms +/- jitter_ms (uniform), lost with probability
+// drop_rate, and traffic to/from blocked_peers is dropped entirely.
+message FaultConfig {
+  uint32 delay_ms = 1;
+  uint32 jitter_ms = 2;
+  double drop_rate = 3;
+  repeated int32 blocked_peers = 4;
+}
+
+message FaultAck {}
+
 service RaftAdmin {
   rpc Status(StatusRequest) returns (StatusResponse);
+  // Replaces the node's fault configuration; an empty config heals it.
+  rpc SetFaults(FaultConfig) returns (FaultAck);
 }

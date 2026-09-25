@@ -163,3 +163,7 @@ add_test(NAME replication_test COMMAND replication_test)
 add_executable(snapshot_test tests/snapshot_test.cpp)
 target_link_libraries(snapshot_test PRIVATE raft_core)
 add_test(NAME snapshot_test COMMAND snapshot_test)
+
+# --- Fault-injection trials: kill/partition/delay/drop + acknowledged-write verification ---
+add_executable(kv_chaos src/kv_chaos.cpp)
+target_link_libraries(kv_chaos PRIVATE raft_net)

@@ -21,12 +21,14 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include <grpcpp/grpcpp.h>
 
 #include "kv.grpc.pb.h"
 #include "metrics/metrics.h"
 #include "raft.grpc.pb.h"
+#include "raft/fault_injector.h"
 #include "raft/grpc_transport.h"
 #include "raft/kv_state_machine.h"
 #include "raft/raft_node.h"
@@ -126,26 +128,45 @@ std::string PortOf(const std::string& address) { return address.substr(address.r
 
 class RaftServiceImpl final : public raft::Raft::Service {
  public:
-  explicit RaftServiceImpl(raft::RaftNode* node) : node_(node) {}
+  RaftServiceImpl(raft::RaftNode* node, std::shared_ptr<raft::FaultInjector> faults)
+      : node_(node), faults_(std::move(faults)) {}
 
-  grpc::Status RequestVote(grpc::ServerContext*, const raft::RequestVoteRequest* req,
+  grpc::Status RequestVote(grpc::ServerContext* ctx, const raft::RequestVoteRequest* req,
                            raft::RequestVoteResponse* resp) override {
-    node_->HandleRequestVote(*req, resp);
-    return grpc::Status::OK;
+    return Handle(ctx, req->candidate_id(), [&] { node_->HandleRequestVote(*req, resp); });
   }
-  grpc::Status AppendEntries(grpc::ServerContext*, const raft::AppendEntriesRequest* req,
+  grpc::Status AppendEntries(grpc::ServerContext* ctx, const raft::AppendEntriesRequest* req,
                              raft::AppendEntriesResponse* resp) override {
-    node_->HandleAppendEntries(*req, resp);
-    return grpc::Status::OK;
+    return Handle(ctx, req->leader_id(), [&] { node_->HandleAppendEntries(*req, resp); });
   }
-  grpc::Status InstallSnapshot(grpc::ServerContext*, const raft::InstallSnapshotRequest* req,
+  grpc::Status InstallSnapshot(grpc::ServerContext* ctx, const raft::InstallSnapshotRequest* req,
                                raft::InstallSnapshotResponse* resp) override {
-    node_->HandleInstallSnapshot(*req, resp);
-    return grpc::Status::OK;
+    return Handle(ctx, req->leader_id(), [&] { node_->HandleInstallSnapshot(*req, resp); });
   }
 
  private:
+  // Inbound half of fault injection: requests from a partitioned peer are
+  // never processed, and our *responses* get this node's delay/loss -- the
+  // sender's FaultyTransport already applied its own to the request.
+  template <typename Fn>
+  grpc::Status Handle(grpc::ServerContext* ctx, int sender, Fn&& handle) {
+    if (faults_->Blocked(sender)) return Lose(ctx);
+    handle();
+    if (faults_->Drop()) return Lose(ctx);
+    auto delay = faults_->Delay();
+    if (delay.count() > 0) std::this_thread::sleep_for(delay);
+    return grpc::Status::OK;
+  }
+
+  static grpc::Status Lose(grpc::ServerContext* ctx) {
+    // Hold the call until the caller gives up, as a lost packet would.
+    auto cap = std::chrono::system_clock::now() + std::chrono::seconds(5);
+    std::this_thread::sleep_until(std::min(ctx->deadline(), cap));
+    return grpc::Status(grpc::StatusCode::UNAVAILABLE, "fault injection: message lost");
+  }
+
   raft::RaftNode* node_;
+  std::shared_ptr<raft::FaultInjector> faults_;
 };
 
 // Per-operation request latency and outcome counts.
@@ -279,8 +300,18 @@ class KvServiceImpl final : public kv::KeyValueStore::Service {
 
 class AdminServiceImpl final : public raft::RaftAdmin::Service {
  public:
-  AdminServiceImpl(raft::RaftNode* node, std::map<int, std::string> peers)
-      : node_(node), peers_(std::move(peers)) {}
+  AdminServiceImpl(raft::RaftNode* node, std::map<int, std::string> peers,
+                   std::shared_ptr<raft::FaultInjector> faults)
+      : node_(node), peers_(std::move(peers)), faults_(std::move(faults)) {}
+
+  grpc::Status SetFaults(grpc::ServerContext*, const raft::FaultConfig* config,
+                         raft::FaultAck*) override {
+    faults_->Set(*config);
+    std::cerr << "faults: delay=" << config->delay_ms() << "ms jitter=" << config->jitter_ms()
+              << "ms drop=" << config->drop_rate() << " blocked=" << config->blocked_peers_size()
+              << " peer(s)\n";
+    return grpc::Status::OK;
+  }
 
   grpc::Status Status(grpc::ServerContext*, const raft::StatusRequest*,
                       raft::StatusResponse* resp) override {
@@ -301,6 +332,7 @@ class AdminServiceImpl final : public raft::RaftAdmin::Service {
  private:
   raft::RaftNode* node_;
   std::map<int, std::string> peers_;
+  std::shared_ptr<raft::FaultInjector> faults_;
 };
 
 void Usage(const char* prog) {
@@ -373,13 +405,15 @@ int main(int argc, char** argv) {
 
   std::map<int, std::string> others = peers;
   others.erase(id);
-  auto transport = std::make_shared<raft::GrpcTransport>(others);
+  auto faults = std::make_shared<raft::FaultInjector>();
+  auto transport = std::make_shared<raft::FaultyTransport>(
+      std::make_shared<raft::GrpcTransport>(others), faults);
   raft::KvStateMachine sm;
   raft::RaftNode node(config, transport, &sm);
 
-  RaftServiceImpl raft_service(&node);
+  RaftServiceImpl raft_service(&node, faults);
   KvServiceImpl kv_service(&node, &sm, peers, &registry);
-  AdminServiceImpl admin_service(&node, peers);
+  AdminServiceImpl admin_service(&node, peers, faults);
 
   grpc::ServerBuilder builder;
   builder.AddListeningPort(listen, grpc::InsecureServerCredentials());
