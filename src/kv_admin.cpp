@@ -6,6 +6,7 @@
 //                                               apply network faults to every listed node
 //   kv_admin heal host:port[,...]               clear all injected faults
 
+#include <algorithm>
 #include <iomanip>
 #include <iostream>
 #include <string>
@@ -33,17 +34,21 @@ int main(int argc, char** argv) {
   std::string cmd = argv[1];
   auto endpoints = kv::KvClient::ParseEndpoints(argv[2]);
 
+  size_t w = 10;
+  for (const auto& ep : endpoints) w = std::max(w, ep.size() + 2);
+  const int width = static_cast<int>(w);
+
   if (cmd == "status") {
-    std::cout << std::left << std::setw(22) << "endpoint" << std::setw(5) << "id" << std::setw(15)
+    std::cout << std::left << std::setw(width) << "endpoint" << std::setw(5) << "id" << std::setw(15)
               << "role" << std::setw(7) << "term" << std::setw(8) << "leader" << std::setw(10)
               << "commit" << std::setw(10) << "applied" << std::setw(10) << "last" << "snapshot\n";
     for (const auto& ep : endpoints) {
       raft::StatusResponse s;
       if (!QueryStatus(ep, &s)) {
-        std::cout << std::setw(22) << ep << "(unreachable)\n";
+        std::cout << std::setw(width) << ep << "(unreachable)\n";
         continue;
       }
-      std::cout << std::setw(22) << ep << std::setw(5) << s.id() << std::setw(15) << s.role()
+      std::cout << std::setw(width) << ep << std::setw(5) << s.id() << std::setw(15) << s.role()
                 << std::setw(7) << s.term() << std::setw(8) << s.leader_id() << std::setw(10)
                 << s.commit_index() << std::setw(10) << s.last_applied() << std::setw(10)
                 << s.last_index() << s.snapshot_index() << "\n";

@@ -1,0 +1,17 @@
+# kubectl apply -k k8s/
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - raft-config.yaml
+  - services.yaml
+  - statefulset.yaml
+  - prometheus.yaml
+configMapGenerator:
+  - name: prometheus-config
+    namespace: kv
+    files:
+      - prometheus.yml=prometheus.k8s.yml
+      - raft_rules.yml
+generatorOptions:
+  disableNameSuffixHash: true

@@ -1,35 +1,37 @@
+# Three-node Raft cluster. Each node gets a named volume for its WAL and
+# snapshots, so `docker compose restart node1` (or kill + start) recovers
+# from disk.
+#
+#   docker compose up -d --build
+#   ./build/kv_client localhost:7001,localhost:7002,localhost:7003
+#   docker compose kill node1      # watch another node take over
+x-node: &node
+  build: .
+  image: kv-raft:latest
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]   # lets `tc netem` shape the container's traffic
+
 services:
-  # Three storage nodes -- each is just `kv_server`, unaware of the others.
-  # Sharding/replication happen entirely in the coordinator, not here.
+  node0:
+    <<: *node
+    hostname: node0
+    command: [--id=0, "--peers=0=node0:7000,1=node1:7000,2=node2:7000", --data-dir=/data]
+    ports: ["7001:7000", "9101:9100"]
+    volumes: [node0:/data]
   node1:
-    build: .
-    command: ["kv_server", "0.0.0.0:50051"]
-    expose: ["50051"]
-
+    <<: *node
+    hostname: node1
+    command: [--id=1, "--peers=0=node0:7000,1=node1:7000,2=node2:7000", --data-dir=/data]
+    ports: ["7002:7000", "9102:9100"]
+    volumes: [node1:/data]
   node2:
-    build: .
-    command: ["kv_server", "0.0.0.0:50051"]
-    expose: ["50051"]
+    <<: *node
+    hostname: node2
+    command: [--id=2, "--peers=0=node0:7000,1=node1:7000,2=node2:7000", --data-dir=/data]
+    ports: ["7003:7000", "9103:9100"]
+    volumes: [node2:/data]
 
-  node3:
-    build: .
-    command: ["kv_server", "0.0.0.0:50051"]
-    expose: ["50051"]
-
-  # Routes requests across node1-3: consistent hashing for placement,
-  # replication factor 2, health checks + failover. Docker Compose's
-  # internal DNS resolves "node1"/"node2"/"node3" to each container's
-  # address, so no hardcoded IPs are needed.
-  coordinator:
-    build: .
-    command:
-      [
-        "kv_coordinator",
-        "0.0.0.0:60000",
-        "2",
-        "node1:50051",
-        "node2:50051",
-        "node3:50051",
-      ]
-    ports: ["60000:60000"]
-    depends_on: [node1, node2, node3]
+volumes:
+  node0:
+  node1:
+  node2:

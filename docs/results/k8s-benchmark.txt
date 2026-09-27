@@ -1,0 +1,30 @@
+# kind cluster (1 control plane + 3 workers) on Docker Desktop, Apple
+# M-series laptop, 10 vCPU / 8 GB VM. StatefulSet with one Raft member per
+# worker node, PVC-backed WAL with real Linux fsync. kv_benchmark runs as
+# an in-cluster Job; 10 s per concurrency level. Raft timing: heartbeat
+# 50 ms, election timeout 300-600 ms.
+
+$ scripts/k8s.sh bench --threads=1,4,8,16,32,64 --duration-s=10
+Workload: 20% PUT / 80% GET, 1000 keys, 64B values
+
+threads     ops/sec   p50(ms)   p95(ms)   p99(ms)  p99.9(ms)   max(ms)  putp99(ms)  errors  retries
+1              7992      0.04      0.51      0.66       1.16      9.25        0.89       0        1
+4             12298      0.14      1.16      1.49       3.27     45.61        2.26       0        4
+8             17347      0.24      1.52      1.82       2.62      8.94        2.20       0        8
+16            23840      0.45      1.76      2.35       4.43     15.29        3.66       0       16
+32            30030      0.82      2.44      3.11       5.82     28.77        4.28       0       32
+64            34119      1.59      3.44      4.89      16.42     93.51        6.84       0       64
+
+$ scripts/k8s.sh bench --threads=1,8,32,64 --duration-s=10 --write-ratio=1.0
+Workload: 100% PUT
+
+threads     ops/sec   p50(ms)   p95(ms)   p99(ms)  p99.9(ms)   max(ms)  putp99(ms)  errors  retries
+1              1632      0.55      0.87      1.44       4.24     43.63        1.44       0        1
+8              5742      1.31      1.94      3.08       6.16     31.16        3.08       0        8
+32            13851      2.23      3.22      4.31       7.42     13.93        4.31       0       32
+64            15821      3.68      6.29      9.25      40.43    160.61        9.25       0       64
+
+# Leader pod force-deleted (scripts/k8s.sh kill-leader): kv-0 elected in
+# term 2 within ~2 s; the StatefulSet recreated kv-1 on its existing PVC,
+# it restored snapshot (index 620k) + WAL (to 624418) and rejoined as a
+# follower without disrupting the new leader (pre-vote rejected).

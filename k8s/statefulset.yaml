@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kv
+  namespace: kv
+spec:
+  serviceName: kv-headless
+  replicas: 3
+  # Start all members at once: with OrderedReady, kv-1 waits for kv-0 to be
+  # Ready, but a lone Raft member can never elect itself, so it never is.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app: kv}
+  template:
+    metadata:
+      labels: {app: kv}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+    spec:
+      terminationGracePeriodSeconds: 10
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {app: kv}
+      containers:
+        - name: kv
+          image: kv-raft:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - --id-from-hostname
+            - --replicas=3
+            - --peer-template=kv-{id}.kv-headless.kv.svc.cluster.local:7000
+            - --listen=0.0.0.0:7000
+            - --data-dir=/data
+            - --metrics-port=9100
+            - --heartbeat-ms=$(HEARTBEAT_MS)
+            - --election-min-ms=$(ELECTION_MIN_MS)
+            - --election-max-ms=$(ELECTION_MAX_MS)
+          envFrom:
+            - configMapRef: {name: kv-raft-config}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+          ports:
+            - {name: grpc, containerPort: 7000}
+            - {name: metrics, containerPort: 9100}
+          readinessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            capabilities:
+              add: [NET_ADMIN]   # for tc netem / iptables fault injection
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: {storage: 1Gi}
+---
+# Never voluntarily evict more than one member: 2 of 3 is still a quorum.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kv
+  namespace: kv
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: kv}

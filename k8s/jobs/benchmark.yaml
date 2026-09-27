@@ -1,0 +1,23 @@
+# kubectl -n kv delete job kv-benchmark --ignore-not-found && kubectl apply -f k8s/jobs/benchmark.yaml
+# kubectl -n kv logs -f job/kv-benchmark
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kv-benchmark
+  namespace: kv
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bench
+          image: kv-raft-tools:latest
+          imagePullPolicy: IfNotPresent
+          command: [kv_benchmark]
+          args:
+            - --endpoints=kv-0.kv-headless.kv.svc.cluster.local:7000,kv-1.kv-headless.kv.svc.cluster.local:7000,kv-2.kv-headless.kv.svc.cluster.local:7000
+            - --threads=1,4,8,16,32,64
+            - --duration-s=10
+            - --write-ratio=0.2
+            - --csv

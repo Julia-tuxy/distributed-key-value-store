@@ -1,0 +1,10 @@
+# Local Kubernetes cluster for the StatefulSet: one control plane plus three
+# workers, so pod anti-affinity can put each Raft member on its own node.
+#   kind create cluster --name kv --config k8s/kind-cluster.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+  - role: worker

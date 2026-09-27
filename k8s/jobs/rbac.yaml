@@ -1,0 +1,29 @@
+# Identity for in-cluster benchmark / chaos Jobs: may inspect pods, delete
+# them (pod-failure faults) and exec into them (tc netem).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kv-chaos
+  namespace: kv
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kv-chaos
+  namespace: kv
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kv-chaos
+  namespace: kv
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: kv-chaos}
+subjects:
+  - {kind: ServiceAccount, name: kv-chaos, namespace: kv}

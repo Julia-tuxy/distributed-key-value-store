@@ -1,0 +1,31 @@
+# Headless service: gives each StatefulSet pod a stable DNS name
+#   kv-0.kv-headless.kv.svc.cluster.local
+# which is how Raft members find each other (--peer-template). It publishes
+# not-ready pods too: a restarting member has to be reachable by its peers
+# *before* it can become ready, or it could never rejoin.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kv-headless
+  namespace: kv
+  labels: {app: kv}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: kv}
+  ports:
+    - {name: grpc, port: 7000}
+    - {name: metrics, port: 9100}
+---
+# Client entry point. Any member answers; followers redirect to the leader
+# by returning its per-pod DNS name, which KvClient then talks to directly.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kv
+  namespace: kv
+  labels: {app: kv}
+spec:
+  selector: {app: kv}
+  ports:
+    - {name: grpc, port: 7000}

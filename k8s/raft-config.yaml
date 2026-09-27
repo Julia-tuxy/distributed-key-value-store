@@ -1,0 +1,14 @@
+# Raft timing. Changing it needs a rollout:
+#   kubectl -n kv rollout restart statefulset/kv
+# The election timeout must comfortably exceed the worst heartbeat gap the
+# network produces, or followers start elections against a healthy leader
+# (see docs/election-timeout-tuning.md).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kv-raft-config
+  namespace: kv
+data:
+  HEARTBEAT_MS: "50"
+  ELECTION_MIN_MS: "300"
+  ELECTION_MAX_MS: "600"
