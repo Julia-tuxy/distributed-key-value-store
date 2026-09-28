@@ -1,0 +1,5 @@
+hb/min/max(ms)    pre-votes  elections new_leader      ops/sec  put_p50(ms)  put_p99(ms)     errors
+50/150/300                0          0          0          333        41.18       144.54          0
+50/300/600                0          0          0          330        41.75       148.64          0
+100/1000/2000             0          0          0          343        40.69       132.24          0
+netem: delay 5ms ±25ms paretonormal on every member, 16 writers, 90s per config

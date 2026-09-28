@@ -12,3 +12,4 @@ data:
   HEARTBEAT_MS: "50"
   ELECTION_MIN_MS: "300"
   ELECTION_MAX_MS: "600"
+  PRE_VOTE: "true"

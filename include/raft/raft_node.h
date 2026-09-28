@@ -209,6 +209,8 @@ class RaftNode {
   // Volatile state.
   Role role_ = Role::kFollower;
   int leader_id_ = -1;
+  int last_known_leader_ = -1;  // last non-(-1) leader, for counting real leader changes
+  uint64_t last_known_leader_term_ = 0;
   uint64_t commit_index_ = 0;
   uint64_t last_applied_ = 0;
   Clock::time_point election_deadline_{};

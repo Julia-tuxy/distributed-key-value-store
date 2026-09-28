@@ -1,0 +1,5 @@
+hb/min/max(ms)    elections leader_chg      ops/sec  put_p50(ms)  put_p99(ms)     errors
+50/150/300                0          1          154       102.25       167.30          0
+50/300/600                0          0          154       103.09       169.07          0
+100/1000/2000             0          0          151       104.67       174.58          0
+netem: delay 25ms ±25ms on every member, 16 writers, 60s per config

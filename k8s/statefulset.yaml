@@ -41,6 +41,7 @@ spec:
             - --heartbeat-ms=$(HEARTBEAT_MS)
             - --election-min-ms=$(ELECTION_MIN_MS)
             - --election-max-ms=$(ELECTION_MAX_MS)
+            - --pre-vote=$(PRE_VOTE)
           envFrom:
             - configMapRef: {name: kv-raft-config}
           env:

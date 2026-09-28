@@ -1,0 +1,8 @@
+job.batch/kv-benchmark created
+Seeding 1000 keys via kv-0.kv-headless.kv.svc.cluster.local:7000,kv-1.kv-headless.kv.svc.cluster.local:7000,kv-2.kv-headless.kv.svc.cluster.local:7000...
+leader: kv-1.kv-headless.kv.svc.cluster.local:7000
+
+Workload: 100% PUT / 0% GET, 1000 keys, 64B values, 90.000000 s/level
+
+threads     ops/sec   p50(ms)   p95(ms)   p99(ms)  p99.9(ms)   max(ms)  putp99(ms)  errors  retries
+16              333     41.18    111.03    144.54     186.42    250.99      144.54       0       16

@@ -346,7 +346,7 @@ void Usage(const char* prog) {
       << "  --heartbeat-ms=50 --election-min-ms=300 --election-max-ms=600\n"
       << "  --rpc-timeout-ms=500 --snapshot-threshold=10000\n"
       << "  --metrics-port=9100        Prometheus /metrics and /healthz (0 disables)\n"
-      << "  --no-fsync --no-prevote --quiet\n";
+      << "  --pre-vote=true|false (or --no-prevote) --no-fsync --quiet\n";
 }
 
 }  // namespace
@@ -381,7 +381,7 @@ int main(int argc, char** argv) {
   config.snapshot_threshold = static_cast<uint64_t>(
       IntFlag(flags, "snapshot-threshold", static_cast<int>(config.snapshot_threshold)));
   config.fsync = !BoolFlag(flags, "no-fsync");
-  config.pre_vote = !BoolFlag(flags, "no-prevote");
+  config.pre_vote = !BoolFlag(flags, "no-prevote") && Flag(flags, "pre-vote", "true") != "false";
   config.log_transitions = !BoolFlag(flags, "quiet");
 
   std::string listen = Flag(flags, "listen", "0.0.0.0:" + PortOf(peers[id]));

@@ -46,8 +46,9 @@ void RaftNode::InitMetrics() {
     registry_ = own_registry_.get();
   }
   auto& r = *registry_;
-  m_.leader_changes = r.GetCounter("raft_leader_changes_total",
-                                   "Times this node observed a new leader (including itself)");
+  m_.leader_changes = r.GetCounter(
+      "raft_leader_changes_total",
+      "Times this node learned of a new leader or leader term (including itself)");
   m_.pre_votes = r.GetCounter("raft_elections_started_total",
                               "Election attempts started by this node", {{"phase", "pre_vote"}});
   m_.elections = r.GetCounter("raft_elections_started_total",
@@ -200,7 +201,12 @@ void RaftNode::PersistHardState() { storage_.SaveHardState({current_term_, voted
 void RaftNode::SetLeader(int leader_id) {
   if (leader_id == leader_id_) return;
   leader_id_ = leader_id;
-  if (leader_id != -1) {
+  // Forgetting the leader (e.g. a follower whose timer fired starts a
+  // pre-vote) and then hearing from the same leader again is not a change.
+  if (leader_id != -1 &&
+      (leader_id != last_known_leader_ || current_term_ != last_known_leader_term_)) {
+    last_known_leader_ = leader_id;
+    last_known_leader_term_ = current_term_;
     m_.leader_changes->Inc();
     LogTransition("leader is now " + std::to_string(leader_id) + " (term " +
                   std::to_string(current_term_) + ")");

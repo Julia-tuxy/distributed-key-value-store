@@ -7,9 +7,10 @@
 #   scripts/k8s.sh bench [args]  run kv_benchmark as an in-cluster Job (extra args override)
 #   scripts/k8s.sh chaos [args]  run kv_chaos as an in-cluster Job (extra args override)
 #   scripts/k8s.sh netem <pod> <delay_ms> <jitter_ms> [loss_pct]   real tc netem on a pod's eth0
+#                                (NETEM_DIST=normal|pareto|paretonormal for a non-uniform jitter shape)
 #   scripts/k8s.sh netem-clear [pod...]
 #   scripts/k8s.sh kill-leader   force-delete the current leader pod
-#   scripts/k8s.sh timeouts <heartbeat> <min> <max>   change Raft timing and roll the StatefulSet
+#   scripts/k8s.sh timeouts <heartbeat> <min> <max> [pre_vote]   change Raft timing, roll the StatefulSet
 #   scripts/k8s.sh prometheus    port-forward Prometheus to localhost:9090
 #   scripts/k8s.sh down          delete the kind cluster
 set -euo pipefail
@@ -86,9 +87,11 @@ case "$cmd" in
     ;;
   netem)
     pod=$1 delay=$2 jitter=$3 loss=${4:-0}
+    dist=()
+    [[ -n ${NETEM_DIST:-} ]] && dist=(distribution "$NETEM_DIST")
     kubectl -n "$NS" exec "$pod" -- tc qdisc replace dev eth0 root netem \
-      delay "${delay}ms" "${jitter}ms" loss "${loss}%"
-    echo "$pod: netem delay ${delay}ms ±${jitter}ms loss ${loss}%"
+      delay "${delay}ms" "${jitter}ms" "${dist[@]}" loss "${loss}%"
+    echo "$pod: netem delay ${delay}ms ±${jitter}ms ${NETEM_DIST:-uniform} loss ${loss}%"
     ;;
   netem-clear)
     pods=("$@")
@@ -105,7 +108,7 @@ case "$cmd" in
     ;;
   timeouts)
     kubectl -n "$NS" patch configmap kv-raft-config --type merge \
-      -p "{\"data\":{\"HEARTBEAT_MS\":\"$1\",\"ELECTION_MIN_MS\":\"$2\",\"ELECTION_MAX_MS\":\"$3\"}}"
+      -p "{\"data\":{\"HEARTBEAT_MS\":\"$1\",\"ELECTION_MIN_MS\":\"$2\",\"ELECTION_MAX_MS\":\"$3\",\"PRE_VOTE\":\"${4:-true}\"}}"
     kubectl -n "$NS" rollout restart statefulset/kv
     wait_ready
     ;;
