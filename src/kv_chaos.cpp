@@ -32,6 +32,8 @@
 //                              the platform restarts it (Kubernetes)
 //                              (default: scripts/raft_cluster.sh restart {id})
 //   --writers=N                concurrent writer threads (default 4)
+//   --rate=N                   target total writes/sec across writers (0 = as fast as
+//                              possible). Pacing never bursts to catch up after a stall.
 //   --warmup-ms / --fault-ms / --recover-ms   phase lengths (1000/3000/2000)
 //   --delay-ms=N --jitter-ms=N --drop=F       parameters for delay/loss faults
 //   --attempt-timeout-ms=N     client per-attempt timeout (default 500)
@@ -72,6 +74,7 @@ struct Options {
   std::string kill_cmd = "scripts/raft_cluster.sh kill {id}";
   std::string restart_cmd = "scripts/raft_cluster.sh restart {id}";
   int writers = 4;
+  double rate = 0;
   int warmup_ms = 1000, fault_ms = 3000, recover_ms = 2000;
   int delay_ms = 40, jitter_ms = 30;
   double drop = 0.2;
@@ -102,6 +105,7 @@ Options Parse(int argc, char** argv) {
     else if (k == "--kill-cmd") o.kill_cmd = v;
     else if (k == "--restart-cmd") o.restart_cmd = v;
     else if (k == "--writers") o.writers = std::stoi(v);
+    else if (k == "--rate") o.rate = std::stod(v);
     else if (k == "--warmup-ms") o.warmup_ms = std::stoi(v);
     else if (k == "--fault-ms") o.fault_ms = std::stoi(v);
     else if (k == "--recover-ms") o.recover_ms = std::stoi(v);
@@ -339,7 +343,15 @@ int main(int argc, char** argv) {
         opts.op_timeout = milliseconds(10000);
         opts.attempt_timeout = milliseconds(o.attempt_timeout_ms);
         kv::KvClient client(endpoints, opts);
+        const auto interval = o.rate > 0 ? std::chrono::duration_cast<Clock::duration>(
+                                               std::chrono::duration<double>(o.writers / o.rate))
+                                         : Clock::duration::zero();
+        auto next = Clock::now();
         for (long seq = 0; !stop; ++seq) {
+          if (o.rate > 0) {
+            next = std::max(next + interval, Clock::now() - interval);
+            std::this_thread::sleep_until(next);
+          }
           std::string key = "chaos-" + run_id + "-t" + std::to_string(trial) + "-w" +
                             std::to_string(w) + "-" + std::to_string(seq);
           std::string value = "v" + std::to_string(seq);
@@ -364,8 +376,21 @@ int main(int argc, char** argv) {
     if (r.fault == "kill-leader" || r.fault == "kill-follower") {
       r.target = r.fault == "kill-leader" ? r.old_leader
                                           : followers[rng() % followers.size()];
-      RunCommand(o.kill_cmd, r.target);
+      if (RunCommand(o.kill_cmd, r.target) != 0) {
+        std::cerr << "kill command failed; aborting so no trial is silently fault-free\n";
+        return 2;
+      }
       killed = r.target;
+      // Confirm the node actually went away.
+      bool gone = false;
+      for (int i = 0; i < 50 && !gone; ++i) {
+        gone = !cluster.Status(members[r.target]).has_value();
+        if (!gone) std::this_thread::sleep_for(milliseconds(100));
+      }
+      if (!gone) {
+        std::cerr << "node " << r.target << " still answering 5 s after kill; aborting\n";
+        return 2;
+      }
     } else if (r.fault == "partition-leader" || r.fault == "partition-follower") {
       r.target = r.fault == "partition-leader" ? r.old_leader
                                                : followers[rng() % followers.size()];

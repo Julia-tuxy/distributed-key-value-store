@@ -1,0 +1,114 @@
+job.batch/kv-chaos created
+[06:20:08] trial   1  kill-leader         target= 2 leader 2->1  failover=850ms  max_gap=649ms  acked=4468 errors=0 lost=0
+[06:20:16] trial   2  partition-leader    target= 1 leader 1->2  failover=633ms  max_gap=631ms  acked=4281 errors=0 lost=0
+[06:20:23] trial   3  kill-follower       target= 1 leader 2->2  failover=   -    max_gap=8ms  acked=5000 errors=0 lost=0
+[06:20:32] trial   4  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=16ms  acked=4797 errors=0 lost=0
+[06:20:38] trial   5  delay               target=-1 leader 2->2  failover=   -    max_gap=167ms  acked=2509 errors=0 lost=0
+[06:20:44] trial   6  loss                target=-1 leader 2->1  failover=   -    max_gap=1810ms  acked=2094 errors=0 lost=0
+[06:20:50] trial   7  kill-leader         target= 1 leader 1->2  failover=628ms  max_gap=554ms  acked=4601 errors=0 lost=0
+[06:20:57] trial   8  partition-leader    target= 2 leader 2->1  failover=663ms  max_gap=662ms  acked=4222 errors=0 lost=0
+[06:21:03] trial   9  kill-follower       target= 0 leader 1->1  failover=   -    max_gap=38ms  acked=4897 errors=0 lost=0
+[06:21:09] trial  10  partition-follower  target= 0 leader 1->1  failover=   -    max_gap=7ms  acked=4801 errors=0 lost=0
+[06:21:15] trial  11  delay               target=-1 leader 1->1  failover=   -    max_gap=184ms  acked=2475 errors=0 lost=0
+[06:21:21] trial  12  loss                target=-1 leader 1->2  failover=   -    max_gap=515ms  acked=2339 errors=0 lost=0
+[06:21:28] trial  13  kill-leader         target= 2 leader 2->0  failover=840ms  max_gap=383ms  acked=4971 errors=0 lost=0
+[06:21:34] trial  14  partition-leader    target= 0 leader 0->2  failover=521ms  max_gap=520ms  acked=4292 errors=0 lost=0
+[06:21:41] trial  15  kill-follower       target= 1 leader 2->2  failover=   -    max_gap=29ms  acked=4975 errors=0 lost=0
+[06:21:47] trial  16  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=10ms  acked=4804 errors=0 lost=0
+[06:21:53] trial  17  delay               target=-1 leader 2->2  failover=   -    max_gap=192ms  acked=2479 errors=0 lost=0
+[06:21:59] trial  18  loss                target=-1 leader 2->0  failover=   -    max_gap=816ms  acked=2168 errors=0 lost=0
+[06:22:06] trial  19  kill-leader         target= 0 leader 0->1  failover=497ms  max_gap=385ms  acked=4738 errors=0 lost=0
+[06:22:14] trial  20  partition-leader    target= 1 leader 1->2  failover=631ms  max_gap=629ms  acked=4280 errors=0 lost=0
+[06:22:20] trial  21  kill-follower       target= 1 leader 2->2  failover=   -    max_gap=8ms  acked=5000 errors=0 lost=0
+[06:22:29] trial  22  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=56ms  acked=4765 errors=0 lost=0
+[06:22:35] trial  23  delay               target=-1 leader 2->2  failover=   -    max_gap=177ms  acked=2405 errors=0 lost=0
+[06:22:41] trial  24  loss                target=-1 leader 2->1  failover=   -    max_gap=2113ms  acked=2255 errors=0 lost=0
+[06:22:47] trial  25  kill-leader         target= 1 leader 1->0  failover=612ms  max_gap=410ms  acked=4747 errors=0 lost=0
+[06:22:54] trial  26  partition-leader    target= 0 leader 0->2  failover=519ms  max_gap=518ms  acked=4394 errors=0 lost=0
+[06:23:00] trial  27  kill-follower       target= 1 leader 2->2  failover=   -    max_gap=57ms  acked=4842 errors=0 lost=0
+[06:23:06] trial  28  partition-follower  target= 0 leader 2->2  failover=   -    max_gap=7ms  acked=4782 errors=0 lost=0
+[06:23:12] trial  29  delay               target=-1 leader 2->2  failover=   -    max_gap=170ms  acked=2514 errors=0 lost=0
+[06:23:18] trial  30  loss                target=-1 leader 2->2  failover=   -    max_gap=986ms  acked=2370 errors=0 lost=0
+[06:23:25] trial  31  kill-leader         target= 2 leader 2->1  failover=587ms  max_gap=381ms  acked=4513 errors=0 lost=0
+[06:23:31] trial  32  partition-leader    target= 1 leader 1->2  failover=633ms  max_gap=632ms  acked=4015 errors=0 lost=0
+[06:23:37] trial  33  kill-follower       target= 0 leader 2->2  failover=   -    max_gap=11ms  acked=4912 errors=0 lost=0
+[06:23:44] trial  34  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=6ms  acked=4804 errors=0 lost=0
+[06:23:50] trial  35  delay               target=-1 leader 2->2  failover=   -    max_gap=171ms  acked=2494 errors=0 lost=0
+[06:23:56] trial  36  loss                target=-1 leader 2->2  failover=   -    max_gap=1398ms  acked=2151 errors=0 lost=0
+[06:24:02] trial  37  kill-leader         target= 2 leader 2->0  failover=629ms  max_gap=518ms  acked=4609 errors=0 lost=0
+[06:24:11] trial  38  partition-leader    target= 0 leader 0->2  failover=525ms  max_gap=523ms  acked=4327 errors=0 lost=0
+[06:24:17] trial  39  kill-follower       target= 0 leader 2->2  failover=   -    max_gap=28ms  acked=4977 errors=0 lost=0
+[06:24:25] trial  40  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=90ms  acked=4740 errors=0 lost=0
+[06:24:31] trial  41  delay               target=-1 leader 2->2  failover=   -    max_gap=143ms  acked=2492 errors=0 lost=0
+[06:24:37] trial  42  loss                target=-1 leader 2->0  failover=   -    max_gap=2994ms  acked=2153 errors=0 lost=0
+[06:24:44] trial  43  kill-leader         target= 0 leader 0->1  failover=731ms  max_gap=588ms  acked=4562 errors=0 lost=0
+[06:24:50] trial  44  partition-leader    target= 1 leader 1->2  failover=627ms  max_gap=625ms  acked=4309 errors=0 lost=0
+[06:24:57] trial  45  kill-follower       target= 1 leader 2->2  failover=   -    max_gap=91ms  acked=4845 errors=0 lost=0
+[06:25:03] trial  46  partition-follower  target= 0 leader 2->2  failover=   -    max_gap=12ms  acked=4801 errors=0 lost=0
+[06:25:09] trial  47  delay               target=-1 leader 2->2  failover=   -    max_gap=172ms  acked=2479 errors=0 lost=0
+[06:25:15] trial  48  loss                target=-1 leader 2->2  failover=   -    max_gap=1327ms  acked=2255 errors=0 lost=0
+[06:25:21] trial  49  kill-leader         target= 2 leader 2->1  failover=826ms  max_gap=722ms  acked=4508 errors=0 lost=0
+[06:25:28] trial  50  partition-leader    target= 1 leader 1->2  failover=631ms  max_gap=629ms  acked=4306 errors=0 lost=0
+[06:25:34] trial  51  kill-follower       target= 0 leader 2->2  failover=   -    max_gap=116ms  acked=4823 errors=0 lost=0
+[06:25:40] trial  52  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=46ms  acked=4714 errors=0 lost=0
+[06:25:46] trial  53  delay               target=-1 leader 2->2  failover=   -    max_gap=134ms  acked=2397 errors=0 lost=0
+[06:25:52] trial  54  loss                target=-1 leader 2->2  failover=   -    max_gap=1892ms  acked=2088 errors=0 lost=0
+[06:25:59] trial  55  kill-leader         target= 2 leader 2->1  failover=853ms  max_gap=522ms  acked=4587 errors=0 lost=0
+[06:26:08] trial  56  partition-leader    target= 1 leader 1->2  failover=629ms  max_gap=627ms  acked=4181 errors=0 lost=0
+[06:26:14] trial  57  kill-follower       target= 0 leader 2->2  failover=   -    max_gap=23ms  acked=4893 errors=0 lost=0
+[06:26:20] trial  58  partition-follower  target= 0 leader 2->2  failover=   -    max_gap=175ms  acked=4662 errors=0 lost=0
+[06:26:26] trial  59  delay               target=-1 leader 2->2  failover=   -    max_gap=169ms  acked=2482 errors=0 lost=0
+[06:26:32] trial  60  loss                target=-1 leader 2->2  failover=   -    max_gap=1434ms  acked=2125 errors=0 lost=0
+[06:26:39] trial  61  kill-leader         target= 2 leader 2->1  failover=714ms  max_gap=623ms  acked=4339 errors=0 lost=0
+[06:26:45] trial  62  partition-leader    target= 1 leader 1->2  failover=628ms  max_gap=626ms  acked=4286 errors=0 lost=0
+[06:26:51] trial  63  kill-follower       target= 0 leader 2->2  failover=   -    max_gap=10ms  acked=5005 errors=0 lost=0
+[06:26:57] trial  64  partition-follower  target= 1 leader 2->2  failover=   -    max_gap=11ms  acked=4694 errors=0 lost=0
+[06:27:03] trial  65  delay               target=-1 leader 2->2  failover=   -    max_gap=172ms  acked=2382 errors=0 lost=0
+[06:27:09] trial  66  loss                target=-1 leader 2->2  failover=   -    max_gap=1581ms  acked=2341 errors=0 lost=0
+[06:27:16] trial  67  kill-leader         target= 2 leader 2->0  failover=710ms  max_gap=710ms  acked=4448 errors=0 lost=0
+[06:27:22] trial  68  partition-leader    target= 0 leader 0->1  failover=512ms  max_gap=454ms  acked=4243 errors=0 lost=0
+[06:27:29] trial  69  kill-follower       target= 0 leader 1->1  failover=   -    max_gap=132ms  acked=4751 errors=0 lost=0
+[06:27:35] trial  70  partition-follower  target= 0 leader 1->1  failover=   -    max_gap=62ms  acked=4668 errors=0 lost=0
+[06:27:41] trial  71  delay               target=-1 leader 1->1  failover=   -    max_gap=163ms  acked=2503 errors=0 lost=0
+[06:27:47] trial  72  loss                target=-1 leader 1->2  failover=   -    max_gap=2093ms  acked=1961 errors=0 lost=0
+[06:27:53] trial  73  kill-leader         target= 2 leader 2->0  failover=623ms  max_gap=518ms  acked=4493 errors=0 lost=0
+[06:27:59] trial  74  partition-leader    target= 0 leader 0->1  failover=527ms  max_gap=527ms  acked=4245 errors=0 lost=0
+[06:28:06] trial  75  kill-follower       target= 2 leader 1->1  failover=   -    max_gap=40ms  acked=4863 errors=0 lost=0
+[06:28:12] trial  76  partition-follower  target= 0 leader 1->1  failover=   -    max_gap=132ms  acked=4684 errors=0 lost=0
+[06:28:18] trial  77  delay               target=-1 leader 1->1  failover=   -    max_gap=187ms  acked=2470 errors=0 lost=0
+[06:28:24] trial  78  loss                target=-1 leader 1->2  failover=   -    max_gap=1069ms  acked=2174 errors=0 lost=0
+[06:28:31] trial  79  kill-leader         target= 2 leader 2->1  failover=745ms  max_gap=518ms  acked=4589 errors=0 lost=0
+[06:28:38] trial  80  partition-leader    target= 1 leader 1->2  failover=623ms  max_gap=623ms  acked=3961 errors=0 lost=0
+[06:28:44] trial  81  kill-follower       target= 0 leader 2->2  failover=   -    max_gap=43ms  acked=4692 errors=0 lost=0
+[06:28:53] trial  82  partition-follower  target= 0 leader 2->2  failover=   -    max_gap=157ms  acked=4672 errors=0 lost=0
+[06:28:59] trial  83  delay               target=-1 leader 2->2  failover=   -    max_gap=165ms  acked=2504 errors=0 lost=0
+[06:29:05] trial  84  loss                target=-1 leader 2->2  failover=   -    max_gap=986ms  acked=2317 errors=0 lost=0
+[06:29:11] trial  85  kill-leader         target= 2 leader 2->1  failover=588ms  max_gap=519ms  acked=4353 errors=0 lost=0
+[06:29:17] trial  86  partition-leader    target= 1 leader 1->2  failover=632ms  max_gap=631ms  acked=4307 errors=0 lost=0
+[06:29:24] trial  87  kill-follower       target= 1 leader 2->2  failover=   -    max_gap=224ms  acked=4617 errors=0 lost=0
+[06:29:30] trial  88  partition-follower  target= 0 leader 2->2  failover=   -    max_gap=14ms  acked=4789 errors=0 lost=0
+[06:29:36] trial  89  delay               target=-1 leader 2->2  failover=   -    max_gap=145ms  acked=2498 errors=0 lost=0
+[06:29:42] trial  90  loss                target=-1 leader 2->0  failover=   -    max_gap=942ms  acked=2138 errors=0 lost=0
+[06:29:49] trial  91  kill-leader         target= 0 leader 0->1  failover=535ms  max_gap=410ms  acked=4645 errors=0 lost=0
+[06:29:55] trial  92  partition-leader    target= 1 leader 1->0  failover=632ms  max_gap=630ms  acked=4305 errors=0 lost=0
+[06:30:01] trial  93  kill-follower       target= 1 leader 0->0  failover=   -    max_gap=214ms  acked=4764 errors=0 lost=0
+[06:30:07] trial  94  partition-follower  target= 1 leader 0->0  failover=   -    max_gap=17ms  acked=4797 errors=0 lost=0
+[06:30:13] trial  95  delay               target=-1 leader 0->0  failover=   -    max_gap=230ms  acked=2323 errors=0 lost=0
+[06:30:19] trial  96  loss                target=-1 leader 0->1  failover=   -    max_gap=985ms  acked=2234 errors=0 lost=0
+[06:30:26] trial  97  kill-leader         target= 1 leader 1->2  failover=690ms  max_gap=518ms  acked=4561 errors=0 lost=0
+[06:30:35] trial  98  partition-leader    target= 2 leader 2->1  failover=515ms  max_gap=513ms  acked=4162 errors=0 lost=0
+[06:30:42] trial  99  kill-follower       target= 2 leader 1->1  failover=   -    max_gap=22ms  acked=5004 errors=0 lost=0
+[06:30:48] trial 100  partition-follower  target= 2 leader 1->1  failover=   -    max_gap=186ms  acked=4664 errors=0 lost=0
+
+Re-verifying all 387915 acknowledged writes...
+
+fault                 trials    failover p50  failover p90   max-gap p50
+kill-leader               17          690 ms        850 ms        518 ms
+partition-leader          17          628 ms        633 ms        626 ms
+kill-follower             17               -             -         38 ms
+partition-follower        17               -             -         17 ms
+delay                     16               -             -        171 ms
+loss                      16               -             -       1363 ms
+
+trials: 100   leader failovers: 34   median failover: 629 ms   p90: 826 ms
+acknowledged writes: 387915   lost (per-trial check): 0   lost (final re-check): 0   failed/unknown-outcome writes: 0

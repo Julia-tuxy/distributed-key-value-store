@@ -70,6 +70,7 @@ case "$cmd" in
     echo "stopped"
     ;;
   kill)
+    [[ -f "$CLUSTER_DIR/node-$1.pid" ]] || { echo "node $1 not running (no pid file in $CLUSTER_DIR)" >&2; exit 1; }
     stop_node "$1" KILL
     echo "node $1 killed"
     ;;
